@@ -1,5 +1,9 @@
 ## Changelog
 
+### 6.1.1
+- Fixed migrating the data of Custom Reports 6.2.0 or later, whose custom metrics can belong to one website
+- Added `--skip-plugin-data=all` to skip the data of every plugin
+
 ### 6.1.0 - 2026-11-16
 - Added migration of premium-plugin data for a website, including plugin configuration, raw data and references in historical reports, with validation of encrypted search-engine settings, roll-up mappings scoped to source database endpoints, and custom-metric name and cross-site reference handling
 - Translate premium-report references and custom-metric IDs in custom alerts and triggered history after migrating plugin data

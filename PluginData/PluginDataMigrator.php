@@ -52,6 +52,8 @@ class PluginDataMigrator
      */
     private const TABLES_MIGRATED_BY_CORE_MIGRATIONS = ['custom_dimensions'];
 
+    public const SKIP_ALL_PLUGINS = 'all';
+
     /**
      * @var PluginDefinitions
      */
@@ -129,11 +131,14 @@ class PluginDataMigrator
     private $tablesToMigrate;
 
     /**
-     * @param string[] $skippedPlugins plugins whose data is not migrated
+     * @param string[] $skippedPlugins plugins whose data is not migrated, "all" for every plugin
      */
     public function __construct(PluginDefinitions $definitions, array $skippedPlugins = [])
     {
         $this->definitions = $definitions;
+        if (in_array(self::SKIP_ALL_PLUGINS, $skippedPlugins, true)) {
+            $skippedPlugins = array_values(array_unique(array_merge(array_diff($skippedPlugins, [self::SKIP_ALL_PLUGINS]), $this->getPluginNames())));
+        }
         $this->skippedPlugins = $skippedPlugins;
     }
 
@@ -511,6 +516,9 @@ class PluginDataMigrator
         if ($tableDefinition->getUniqueValueColumn() !== null && (!$tableDefinition->isShared() || !in_array($tableDefinition->getUniqueValueColumn(), $tableDefinition->getMatchColumns(), true))) {
             $errors[] = sprintf('The table "%s" of plugin %s keeps the column "%s" unique, which is only supported for shared tables matching rows by this column.', $table, $pluginName, $tableDefinition->getUniqueValueColumn());
         }
+        if ($tableDefinition->getSharedSiteColumn() !== null && ($phase !== self::PHASE_SHARED || !in_array($tableDefinition->getSharedSiteColumn(), $this->getSourceColumns($table), true))) {
+            $errors[] = sprintf('The table "%s" of plugin %s copies the rows of the site, which is only supported for shared tables having the site column "%s".', $table, $pluginName, $tableDefinition->getSharedSiteColumn());
+        }
         if (
             $tableDefinition->getSeveralSitesCondition() !== null
             && ($phase !== self::PHASE_SITE || $tableDefinition->getParentTable() !== TableDefinition::SITE || $tableDefinition->getSiteLinkTable() !== null
@@ -644,6 +652,33 @@ class PluginDataMigrator
         $counts = [];
         foreach ($this->getTablesOfPhase(self::PHASE_SITE) as $tableDefinition) {
             $counts[$tableDefinition->getTable()] = $this->copyRows($tableDefinition, $maps, $resolver, $targetDb);
+        }
+        foreach ($this->getTablesOfPhase(self::PHASE_SHARED) as $tableDefinition) {
+            if ($tableDefinition->getSharedSiteColumn() !== null) {
+                $counts[$tableDefinition->getTable()] = $this->copySharedRowsOfSite($tableDefinition, (int) $request->sourceIdSite, $resolver, $targetDb);
+            }
+        }
+        return $counts;
+    }
+
+    /**
+     * @return array{migrated: int, skipped: int, existing: int, duplicate: int}
+     */
+    private function copySharedRowsOfSite(TableDefinition $tableDefinition, int $idSite, IdResolver $resolver, TargetDb $targetDb): array
+    {
+        $idColumn = (string) $tableDefinition->getAutoIncrementColumn();
+        $rows = $this->fetchRows(sprintf(
+            'SELECT %s FROM %s WHERE %s = ? ORDER BY %s',
+            $this->quoteIdentifier($idColumn),
+            $this->quoteSourceTable($tableDefinition->getTable()),
+            $this->quoteIdentifier((string) $tableDefinition->getSharedSiteColumn()),
+            $this->quoteIdentifier($idColumn)
+        ), [$idSite]);
+
+        $counts = ['migrated' => 0, 'skipped' => 0, 'existing' => 0, 'duplicate' => 0];
+        foreach ($rows as $row) {
+            $targetId = $this->copySharedRow($tableDefinition, $row[$idColumn], $resolver, $targetDb);
+            $counts[$targetId === null ? 'skipped' : 'migrated']++;
         }
         return $counts;
     }
@@ -1141,7 +1176,8 @@ class PluginDataMigrator
      * Copies a row of a shared table unless it was copied before or the target has the same row.
      *
      * @param int|string $sourceId
-     * @return int|string|null the target ID, or null if the source row doesn't exist
+     * @return int|string|null the target ID, or null if the source row doesn't exist or references data that wasn't
+     *                         migrated
      */
     public function copySharedRow(TableDefinition $tableDefinition, $sourceId, IdResolver $resolver, TargetDb $targetDb)
     {
@@ -1187,7 +1223,7 @@ class PluginDataMigrator
                 $targetRow[$uniqueColumn] = $base . $suffix;
             }
             $targetId = $this->findMatchingSharedRow($tableDefinition, $targetRow, $targetDb);
-            if ($uniqueColumn === null || !$this->isValueTaken($table, $uniqueColumn, $targetRow[$uniqueColumn], $targetDb)) {
+            if ($uniqueColumn === null || !$this->isValueTaken($tableDefinition, $uniqueColumn, $targetRow, $targetDb)) {
                 break;
             }
         }
@@ -1219,11 +1255,21 @@ class PluginDataMigrator
     }
 
     /**
-     * @param mixed $value
+     * With a site column, see TableDefinition::copiesRowsOfSite(), the value of a row of a site is only taken by the
+     * rows of that site and of all websites (site 0), the value of a row of all websites by any row.
+     *
+     * @param array<string, mixed> $targetRow
      */
-    private function isValueTaken(string $table, string $column, $value, TargetDb $targetDb): bool
+    private function isValueTaken(TableDefinition $tableDefinition, string $column, array $targetRow, TargetDb $targetDb): bool
     {
-        return (bool) $targetDb->fetchRow(sprintf('SELECT 1 FROM %s WHERE %s = ? LIMIT 1', $targetDb->quoteTable($table), $targetDb->quoteIdentifier($column)), [$value]);
+        $where = sprintf('%s = ?', $targetDb->quoteIdentifier($column));
+        $bind = [$targetRow[$column]];
+        $siteColumn = $tableDefinition->getSharedSiteColumn();
+        if ($siteColumn !== null && !empty($targetRow[$siteColumn])) {
+            $where .= sprintf(' AND %s IN (?, 0)', $targetDb->quoteIdentifier($siteColumn));
+            $bind[] = $targetRow[$siteColumn];
+        }
+        return (bool) $targetDb->fetchRow(sprintf('SELECT 1 FROM %s WHERE %s LIMIT 1', $targetDb->quoteTable($tableDefinition->getTable()), $where), $bind);
     }
 
     /**

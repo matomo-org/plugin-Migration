@@ -109,6 +109,11 @@ final class TableDefinition
     private $uniqueValueColumn;
 
     /**
+     * @var string|null
+     */
+    private $sharedSiteColumn;
+
+    /**
      * @var (callable(): (int|string))|null
      */
     private $generateUniqueKey;
@@ -273,6 +278,23 @@ final class TableDefinition
     public function getUniqueValueColumn(): ?string
     {
         return $this->uniqueValueColumn;
+    }
+
+    /**
+     * The rows of a shared table having the migrated site in this column, eg custom metrics of the site, are copied
+     * with the data of the site even when no copied row references them. Other rows are only copied when referenced.
+     * Site 0 stands for all websites: a unique value, see keepsUnique(), of a row of a site only has to be free among
+     * the rows of that site and of all websites.
+     */
+    public function copiesRowsOfSite(string $siteColumn): self
+    {
+        $this->sharedSiteColumn = $siteColumn;
+        return $this;
+    }
+
+    public function getSharedSiteColumn(): ?string
+    {
+        return $this->sharedSiteColumn;
     }
 
     /**

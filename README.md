@@ -40,7 +40,7 @@ Optional parameters are:
  --skip-logs                                        Skip migration of logs (Raw tracking data)
  --skip-archives                                    Skip migration of archives (Report data)
  --dry-run                                          Enable debug mode where it does not insert anything.
- --skip-plugin-data=FormAnalytics,Funnels          Skip the data of the listed plugins
+ --skip-plugin-data=FormAnalytics,Funnels          Skip the data of the listed plugins, or "all" for every plugin
  --disable-db-transactions                          Disable the usage of MySQL database transactions
 ```
 
@@ -104,7 +104,7 @@ on the source are considered, and the destination tables must have matching colu
 | Crash Analytics | Crashes, groups, visit events and stack traces |
 | Advertising Conversion Export | Export settings and advertising click IDs |
 | SEO Web Vitals | Stored PageSpeed audits |
-| Custom Reports | Site reports, applicable shared reports and their custom metrics |
+| Custom Reports | Site reports, applicable shared reports, the site's custom metrics and those the reports use |
 | Search Engine Keywords Performance | Imported Google, Bing and Yandex property data |
 | Roll-Up Reporting | Relationships between migrated sites and roll-ups |
 
@@ -113,7 +113,8 @@ and custom-dimension IDs remain unchanged because the command creates a new dest
 copied when referenced, and unrelated websites' data is excluded. Reports that reference plugin records excluded
 from migration are omitted instead of pointing to unrelated records on the destination.
 
-Use `--skip-plugin-data=FormAnalytics,Funnels` to exclude the named plugins. `--skip-logs` also excludes plugin visit
+Use `--skip-plugin-data=FormAnalytics,Funnels` to exclude the named plugins, or `--skip-plugin-data=all` to exclude
+the data of every plugin listed above. `--skip-logs` also excludes plugin visit
 logs and imported search-console data; `--skip-archives` excludes archived reports. `--dry-run` validates the
 migration without writing data. Unknown ID-like columns cause validation to fail before copying. Plugin schema changes
 may require updated migration definitions. The output identifies site tables without a migration definition.
@@ -129,8 +130,13 @@ Some plugins require additional destination configuration:
   `[AdvertisingConversionExport]` salt; otherwise regenerate them on the destination.
 * Custom Reports for all or several websites are copied as reports of the migrated website. A site-specific report
   takes precedence over a shared report with the same name; alert references use the retained report, while the
-  duplicate's archives are omitted. Existing custom metrics with matching names and formulas
-  are reused; conflicting names receive a numbered suffix and are shortened if needed to fit the destination column.
+  duplicate's archives are omitted. Custom metrics of all websites are copied when a copied report or alert uses them.
+  With Custom Reports 6.2.0 or later, every metric of the migrated website is copied as a metric of the destination
+  website and a metric of all websites stays one; existing custom metrics with the same website, name and formula are reused.
+  A website's metric only needs a name no other metric of that website or of all websites has, while a metric of all
+  websites needs a name no metric has. Before 6.2.0,
+  existing custom metrics with matching names and formulas are reused. In both cases, other metrics whose names are
+  already taken receive a numbered suffix and are shortened if needed to fit the destination column.
   A metric referencing another source website stops migration if that website's ID matches the new destination ID:
   preserving that formula would change its result. Review the metric's site-specific references before retrying.
 * Search-console accounts are instance settings and must be configured on the destination. The copied Bing site
@@ -163,6 +169,8 @@ vendor/bin/phpunit -c tests/PHPUnit/phpunit.xml.dist plugins/Migration/tests
 The synthetic plugin-data tests run without premium packages. `PremiumDefinitionsTest` also exercises the built-in
 transforms and report-ID rewrites without a database or licensed plugins, so this coverage runs in CI.
 `MigratePremiumPluginsTest` additionally creates
-and compares real data through the installed premium plugins; it skips when none are installed. To require all
+and compares real data through the installed premium plugins; it skips when none are installed.
+`PremiumDefinitionsSchemaTest` validates the definition of each installed premium plugin against its tables, so a
+schema change of a premium plugin fails there. To require all
 12 supported premium plugins in a licensed test installation, set `MIGRATION_REQUIRE_PREMIUM_PLUGINS=1` when
 running the suite. Premium packages and license keys must not be included in this repository.
