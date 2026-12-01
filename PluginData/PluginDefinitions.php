@@ -48,7 +48,7 @@ final class PluginDefinitions
     public static function collect(): self
     {
         $definitions = new self();
-        foreach (BuiltInDefinitions::get() as $definition) {
+        foreach (BuiltInDefinitions::get(true) as $definition) {
             $definitions->add($definition);
         }
 

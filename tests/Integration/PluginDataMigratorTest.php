@@ -14,10 +14,12 @@ use Piwik\Db;
 use Piwik\Plugins\Migration\Migrations\LogActionMigration;
 use Piwik\Plugins\Migration\Migrations\PluginDataMigration;
 use Piwik\Plugins\Migration\Migrations\Request;
+use Piwik\Plugins\Migration\PluginData\IdResolver;
 use Piwik\Plugins\Migration\PluginData\PluginDataMigrator;
 use Piwik\Plugins\Migration\PluginData\PluginDefinition;
 use Piwik\Plugins\Migration\PluginData\PluginDefinitions;
 use Piwik\Plugins\Migration\PluginData\TableDefinition;
+use Piwik\Plugins\Migration\PluginData\UnresolvableReferenceException;
 use Piwik\Plugins\Migration\TargetDb;
 use Piwik\Tests\Framework\TestCase\IntegrationTestCase;
 
@@ -41,6 +43,7 @@ class PluginDataMigratorTest extends IntegrationTestCase
         'mtest_item' => '`iditem` INT UNSIGNED NOT NULL AUTO_INCREMENT, `idsite` INT UNSIGNED NOT NULL, `name` VARCHAR(50) NOT NULL, PRIMARY KEY (`iditem`)',
         'mtest_item_part' => '`iditem` INT UNSIGNED NOT NULL, `name` VARCHAR(50) NOT NULL',
         'mtest_shared' => '`idshared` INT UNSIGNED NOT NULL AUTO_INCREMENT, `hash` INT UNSIGNED NOT NULL, `name` VARCHAR(50) NOT NULL, PRIMARY KEY (`idshared`)',
+        'mtest_site_shared' => '`idshared` INT UNSIGNED NOT NULL AUTO_INCREMENT, `idsite` INT UNSIGNED NOT NULL, `name` VARCHAR(50) NOT NULL, PRIMARY KEY (`idshared`)',
         'mtest_import' => '`property` VARCHAR(50) NOT NULL, `date` DATE NOT NULL, `data` TEXT NULL, PRIMARY KEY (`property`, `date`)',
         'mtest_import_by_date' => '`property` VARCHAR(50) NOT NULL, `date` DATE NOT NULL, `data` TEXT NULL, PRIMARY KEY (`date`)',
     ];
@@ -112,9 +115,9 @@ class PluginDataMigratorTest extends IntegrationTestCase
     }
 
     /**
-     * @dataProvider getTableKinds
+     * @dataProvider getSkippedTableKinds
      */
-    public function test_migrate_distinguishesSkippedAndUnknownTables(bool $siteStep): void
+    public function test_migrate_distinguishesSkippedAndUnknownTables(bool $siteStep, string $skippedPlugin): void
     {
         $definition = new PluginDefinition(self::PLUGIN_NAME);
         if ($siteStep) {
@@ -129,7 +132,7 @@ class PluginDataMigratorTest extends IntegrationTestCase
         Db::get()->insert(Common::prefixTable('mtest_item'), ['idsite' => 1, 'name' => 'Skipped item']);
         Db::query('ALTER TABLE ' . Common::prefixTable('mtest_item_part') . ' ADD idsite INT NOT NULL');
         Db::get()->insert(Common::prefixTable('mtest_item_part'), ['idsite' => 1, 'iditem' => 1, 'name' => 'Unknown item']);
-        $migration = new PluginDataMigration(new PluginDataMigrator($definitions, [self::PLUGIN_NAME]), true);
+        $migration = new PluginDataMigration(new PluginDataMigrator($definitions, [$skippedPlugin]), true);
         $messages = [];
         $migration->onLog(function ($message) use (&$messages) {
             $messages[] = $message;
@@ -148,6 +151,15 @@ class PluginDataMigratorTest extends IntegrationTestCase
     public function getTableKinds(): array
     {
         return ['table definition' => [false], 'site step' => [true]];
+    }
+
+    public function getSkippedTableKinds(): array
+    {
+        return [
+            'table definition' => [false, self::PLUGIN_NAME],
+            'site step' => [true, self::PLUGIN_NAME],
+            'all plugins' => [false, PluginDataMigrator::SKIP_ALL_PLUGINS],
+        ];
     }
 
     public function test_skipLogsDoesNotReadSourcePropertyKeys(): void
@@ -393,6 +405,72 @@ class PluginDataMigratorTest extends IntegrationTestCase
         $this->assertSame($name, $this->targetDb->fetchOne("SELECT name FROM $target WHERE idshared = ?", [20]));
         $this->assertSame($occupiedSuffix, $this->targetDb->fetchOne("SELECT name FROM $target WHERE idshared = ?", [21]));
         $this->assertSame($name, Db::fetchOne("SELECT name FROM $source WHERE idshared = ?", [7]));
+    }
+
+    public function test_migrateSiteData_copiesTheSharedRowsOfTheSite(): void
+    {
+        $source = Common::prefixTable('mtest_site_shared');
+        Db::query("INSERT INTO $source (idshared, idsite, name) VALUES (1, 1, 'Site row'), (2, 99, 'Other site row'), (3, 0, 'All websites row'), (4, 1, 'Taken by all websites'), (5, 0, 'Site row'), (6, 1, 'Reused row')");
+        $this->targetDb->insert('mtest_site_shared', ['idshared' => 10, 'idsite' => 5, 'name' => 'Site row']);
+        $this->targetDb->insert('mtest_site_shared', ['idshared' => 11, 'idsite' => 0, 'name' => 'Taken by all websites']);
+        $this->targetDb->insert('mtest_site_shared', ['idshared' => 12, 'idsite' => 2, 'name' => 'Reused row']);
+        $tableDefinition = TableDefinition::shared('mtest_site_shared', 'idshared', ['idsite', 'name'])
+            ->transforms('idsite', function ($idSite, array $row, IdResolver $resolver) {
+                if ((string) $idSite === '0') {
+                    return $idSite;
+                }
+                $targetIdSite = $resolver->resolve(TableDefinition::SITE, $idSite);
+                if ($targetIdSite === null) {
+                    throw new UnresolvableReferenceException('The site was not migrated');
+                }
+                return $targetIdSite;
+            })
+            ->keepsUnique('name')
+            ->copiesRowsOfSite('idsite');
+        $definition = new PluginDefinition(self::PLUGIN_NAME);
+        $definition->addTable($tableDefinition);
+        $definitions = new PluginDefinitions();
+        $definitions->add($definition);
+        $migrator = new PluginDataMigrator($definitions);
+        $this->assertSame([], $migrator->validate($this->targetDb, true));
+        $request = new Request();
+        $request->sourceIdSite = 1;
+        $request->targetIdSite = 2;
+        $request->idMaps->set(TableDefinition::SITE, 1, 2);
+
+        $counts = $migrator->migrateSiteData($request, $this->targetDb);
+        $this->assertSame(['migrated' => 2, 'present' => 1, 'skipped' => 0], $counts['mtest_site_shared']);
+
+        // a row of all websites is only copied when referenced
+        $resolver = new IdResolver($request->idMaps, $migrator, new LogActionMigration(), $this->targetDb);
+        $migrator->copySharedRow($tableDefinition, 5, $resolver, $this->targetDb);
+        $migrator->copySharedRow($tableDefinition, 2, $resolver, $this->targetDb);
+        // resolving a row again doesn't count it again
+        $migrator->copySharedRow($tableDefinition, 5, $resolver, $this->targetDb);
+        $migrator->copySharedRow($tableDefinition, 2, $resolver, $this->targetDb);
+        $this->assertSame(['migrated' => 3, 'present' => 1, 'skipped' => 1], $migrator->getSharedRowCounts('mtest_site_shared'));
+
+        // the name of a row of the site only has to be free among the rows of the site and of all websites, the name
+        // of a row of all websites among all rows
+        $this->assertEquals([
+            ['idsite' => '5', 'name' => 'Site row'],
+            ['idsite' => '0', 'name' => 'Taken by all websites'],
+            ['idsite' => '2', 'name' => 'Reused row'],
+            ['idsite' => '2', 'name' => 'Site row'],
+            ['idsite' => '2', 'name' => 'Taken by all websites (2)'],
+            ['idsite' => '0', 'name' => 'Site row (2)'],
+        ], $this->targetDb->fetchAll('SELECT idsite, name FROM ' . self::TARGET_PREFIX . 'mtest_site_shared ORDER BY idshared'));
+    }
+
+    public function test_validate_rejectsCopyingTheRowsOfTheSiteWithoutSiteColumn(): void
+    {
+        $definition = new PluginDefinition(self::PLUGIN_NAME);
+        $definition->addTable(TableDefinition::shared('mtest_shared', 'idshared', ['hash'])->copiesRowsOfSite('idsite'));
+
+        $this->assertEquals(
+            ['The table "mtest_shared" of plugin Migration copies the rows of the site, which is only supported for shared tables having the site column "idsite".'],
+            $this->validate($definition)
+        );
     }
 
     public function getUniqueNamesAtColumnLimit(): array

@@ -28,9 +28,11 @@ use Piwik\Plugins\Migration\PluginData\Definitions\SEOWebVitals;
 final class BuiltInDefinitions
 {
     /**
+     * @param bool $matchInstalledSchemas whether to read the source DB for the schema of the installed plugin versions,
+     *                                    instead of assuming the current ones, eg when no DB is set up yet
      * @return PluginDefinition[]
      */
-    public static function get(): array
+    public static function get(bool $matchInstalledSchemas = false): array
     {
         return [
             HeatmapSessionRecording::get(),
@@ -42,7 +44,7 @@ final class BuiltInDefinitions
             SEOWebVitals::get(),
             CrashAnalytics::get(),
             AdvertisingConversionExport::get(),
-            CustomReports::get(),
+            CustomReports::get($matchInstalledSchemas ? CustomReports::metricsBelongToSites() : true),
             SearchEngineKeywordsPerformance::get(),
             RollUpReporting::get(),
         ];

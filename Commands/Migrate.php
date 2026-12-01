@@ -36,7 +36,7 @@ class Migrate extends ConsoleCommand
         $this->addNoValueOption('target-db-ssl-no-verify', null, 'Disable server certificate validation of the target database host.');
         $this->addNoValueOption('skip-logs', null, 'Skip migration of logs');
         $this->addNoValueOption('skip-archives', null, 'Skip migration of archives');
-        $this->addRequiredValueOption('skip-plugin-data', null, 'Comma separated list of plugins whose data should not be migrated, eg "HeatmapSessionRecording,Funnels"');
+        $this->addRequiredValueOption('skip-plugin-data', null, 'Comma separated list of plugins whose data should not be migrated, eg "HeatmapSessionRecording,Funnels", or "all" for every plugin this option accepts and for custom alerts');
         $this->addNoValueOption('dry-run', null, 'Enable debug mode where it does not insert anything.');
         $this->addNoValueOption('disable-db-transactions', null, 'Disable the usage of MySQL database transactions');
     }

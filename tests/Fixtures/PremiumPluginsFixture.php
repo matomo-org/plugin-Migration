@@ -17,6 +17,7 @@ use Piwik\Db;
 use Piwik\Plugin;
 use Piwik\Plugins\SegmentEditor\API as SegmentApi;
 use Piwik\Plugins\Migration\PluginData\BuiltInDefinitions;
+use Piwik\Plugins\Migration\PluginData\Definitions\CustomReports;
 
 /**
  * Adds data of the premium plugins that have a built-in definition, through their APIs and the tracker, for the
@@ -379,12 +380,17 @@ class PremiumPluginsFixture extends MigrationFixture
             return Request::processRequest('CustomReports.addCustomReport', array_merge(compact('idSite', 'name', 'reportType', 'metricIds'), $parameters));
         };
         $api->addCustomMetric('Unused metric', '{{nb_visits}} * 2');
+        if (CustomReports::metricsBelongToSites()) {
+            // copied as a metric of the site, though no report uses it
+            $api->addCustomMetric('Unused site metric', '{{nb_visits}} * 3', 'number', 2, '', $this->idSite);
+        }
         $addReport($this->idSite + 1, 'Other site report', 'table', ['nb_visits'], ['dimensionIds' => $browsers]);
         $addReport($this->idSite + 1, 'Other site reports', 'table', ['nb_visits'], ['dimensionIds' => $browsers, 'multipleIdSites' => [$this->idSite + 1]]);
 
-        // custom metrics are shared by all sites, one is about a goal of the site
+        // one custom metric is of all sites, the one about a goal of the site belongs to the site since CustomReports
+        // 6.2.0, which rejects it for all sites; before, the idSite argument is ignored and every metric is of all sites
         $pagesPerVisit = 'custom_metric_' . $api->addCustomMetric('Pages per visit', '{{sum_actions}} / {{nb_visits}}', 'number', 2);
-        $downloadRate = 'custom_metric_' . $api->addCustomMetric('Download rate', '{{site' . $this->idSite . '_goal_1_conversion}} / {{nb_visits}}', 'percentage', 1);
+        $downloadRate = 'custom_metric_' . $api->addCustomMetric('Download rate', '{{site' . $this->idSite . '_goal_1_conversion}} / {{nb_visits}}', 'percentage', 1, '', $this->idSite);
 
         // a report on the page of a report created after it
         $idDevices = $addReport($this->idSite, 'Devices', 'evolution', ['nb_visits']);
