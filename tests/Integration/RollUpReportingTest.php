@@ -48,8 +48,11 @@ class RollUpReportingTest extends IntegrationTestCase
         $this->originalPrefix = Common::prefixTable('');
         $this->originalDatabase = (string) Db::fetchOne('SELECT DATABASE()');
         $sourceRollUp = Common::prefixTable('site_rollup');
-        Db::query("CREATE TABLE `$sourceRollUp` (parent_idsite INT UNSIGNED NOT NULL, idsite INT UNSIGNED NOT NULL, PRIMARY KEY (parent_idsite, idsite))");
-        $this->createdTables[] = $sourceRollUp;
+        // the table already exists when RollUpReporting is installed
+        if (!Db::fetchOne('SHOW TABLES LIKE ?', [$sourceRollUp])) {
+            Db::query("CREATE TABLE `$sourceRollUp` (parent_idsite INT UNSIGNED NOT NULL, idsite INT UNSIGNED NOT NULL, PRIMARY KEY (parent_idsite, idsite))");
+            $this->createdTables[] = $sourceRollUp;
+        }
 
         $this->targetDb = new TargetDb(['tables_prefix' => self::TARGET_PREFIX]);
         foreach (['site', 'site_rollup', 'option', 'plugin_setting'] as $table) {
