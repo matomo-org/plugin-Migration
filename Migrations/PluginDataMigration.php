@@ -54,7 +54,9 @@ class PluginDataMigration extends BaseMigration
     {
         $skippedTables = $this->migrator->getSkippedTablePlugins();
         foreach ($this->migrator->getTablesNotMigrated($request->sourceIdSite, $targetDb) as $table) {
-            if (isset($skippedTables[$table])) {
+            if (($skippedTables[$table] ?? null) === 'CustomAlerts') {
+                $this->log(sprintf('The table %s has data of this site that is not migrated, as custom alerts are excluded with --skip-plugin-data=all', $table));
+            } elseif (isset($skippedTables[$table])) {
                 $this->log(sprintf('The table %s has data of this site that is not migrated, as plugin %s was excluded with --skip-plugin-data', $table, $skippedTables[$table]));
             } else {
                 $this->log(sprintf('The table %s has data of this site that is not migrated, as no plugin data definition of an activated plugin describes it', $table));

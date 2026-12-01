@@ -100,6 +100,14 @@ class CustomAlertsMigrationTest extends IntegrationTestCase
         $this->assertFalse($migrator->migratesCustomAlerts());
         $this->assertSame([Common::prefixTable('alert_site'), Common::prefixTable('alert_triggered')], $migrator->getTablesNotMigrated(1, $this->targetDb));
         $this->assertSame('CustomAlerts', $migrator->getSkippedTablePlugins()[Common::prefixTable('alert_site')] ?? null);
+
+        $messages = [];
+        $migration = new PluginDataMigration($migrator, true);
+        $migration->onLog(function ($message) use (&$messages) {
+            $messages[] = $message;
+        });
+        $migration->migrate($this->request, $this->targetDb);
+        $this->assertContains('The table ' . Common::prefixTable('alert_site') . ' has data of this site that is not migrated, as custom alerts are excluded with --skip-plugin-data=all', $messages);
     }
 
     public function test_providerSkipsInactiveCustomAlerts()
