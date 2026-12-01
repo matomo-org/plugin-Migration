@@ -55,6 +55,11 @@ class PluginDataMigrator
     public const SKIP_ALL_PLUGINS = 'all';
 
     /**
+     * Migrated by CustomAlertsMigration, after the premium-report ID maps have been built
+     */
+    private const CUSTOM_ALERTS_TABLES = ['alert', 'alert_site', 'alert_triggered'];
+
+    /**
      * @var PluginDefinitions
      */
     private $definitions;
@@ -63,6 +68,11 @@ class PluginDataMigrator
      * @var string[]
      */
     private $skippedPlugins;
+
+    /**
+     * @var bool
+     */
+    private $skipsAllPlugins;
 
     /**
      * @var array<string, array<int|string, int|string>>
@@ -136,10 +146,26 @@ class PluginDataMigrator
     public function __construct(PluginDefinitions $definitions, array $skippedPlugins = [])
     {
         $this->definitions = $definitions;
-        if (in_array(self::SKIP_ALL_PLUGINS, $skippedPlugins, true)) {
+        $this->skipsAllPlugins = in_array(self::SKIP_ALL_PLUGINS, $skippedPlugins, true);
+        if ($this->skipsAllPlugins) {
             $skippedPlugins = array_values(array_unique(array_merge(array_diff($skippedPlugins, [self::SKIP_ALL_PLUGINS]), $this->getPluginNames())));
         }
         $this->skippedPlugins = $skippedPlugins;
+    }
+
+    /**
+     * Whether the alerts of CustomAlerts are migrated: it is active on the source and the data of all plugins is not
+     * skipped
+     */
+    public function migratesCustomAlerts(): bool
+    {
+        return !$this->skipsAllPlugins && $this->isCustomAlertsActive();
+    }
+
+    private function isCustomAlertsActive(): bool
+    {
+        $pluginManager = Plugin\Manager::getInstance();
+        return $pluginManager->isPluginActivated('CustomAlerts') && $pluginManager->isPluginLoaded('CustomAlerts');
     }
 
     /**
@@ -1448,7 +1474,7 @@ class PluginDataMigrator
     }
 
     /**
-     * @return array<string, string> prefixed table name => explicitly skipped plugin
+     * @return array<string, string> prefixed table name => explicitly skipped plugin, CustomAlerts when all are skipped
      */
     public function getSkippedTablePlugins(): array
     {
@@ -1463,6 +1489,11 @@ class PluginDataMigrator
             }
             foreach ($definition->getSiteStepTables() as $table) {
                 $tables[Common::prefixTable($table)] = $pluginName;
+            }
+        }
+        if ($this->skipsAllPlugins && $this->isCustomAlertsActive()) {
+            foreach (self::CUSTOM_ALERTS_TABLES as $table) {
+                $tables[Common::prefixTable($table)] = 'CustomAlerts';
             }
         }
         return $tables;
@@ -1496,10 +1527,8 @@ class PluginDataMigrator
             self::TABLES_MIGRATED_BY_CORE_MIGRATIONS,
             $this->getTablesToMigrate()
         );
-        $pluginManager = Plugin\Manager::getInstance();
-        if ($pluginManager->isPluginActivated('CustomAlerts') && $pluginManager->isPluginLoaded('CustomAlerts')) {
-            // Provider migrates these tables separately, after the premium-report ID maps have been built.
-            $knownTables = array_merge($knownTables, ['alert', 'alert_site', 'alert_triggered']);
+        if ($this->migratesCustomAlerts()) {
+            $knownTables = array_merge($knownTables, self::CUSTOM_ALERTS_TABLES);
         }
 
         $tablesNotMigrated = [];

@@ -40,7 +40,7 @@ Optional parameters are:
  --skip-logs                                        Skip migration of logs (Raw tracking data)
  --skip-archives                                    Skip migration of archives (Report data)
  --dry-run                                          Enable debug mode where it does not insert anything.
- --skip-plugin-data=FormAnalytics,Funnels          Skip the data of the listed plugins, or "all" for every plugin
+ --skip-plugin-data=FormAnalytics,Funnels          Skip the data of the listed plugins, or "all" for every plugin and custom alerts
  --disable-db-transactions                          Disable the usage of MySQL database transactions
 ```
 
@@ -76,7 +76,8 @@ and remove the incomplete destination website before retrying.
 
 ### Custom alerts
 
-If CustomAlerts is active on the source, the selected website's alert definitions and triggered history are copied.
+If CustomAlerts is active on the source, the selected website's alert definitions and triggered history are copied,
+unless `--skip-plugin-data=all` is given.
 Install CustomAlerts with matching tables on the destination. Shared alerts are assigned only to the new destination
 website; definitions needed only by historical snapshots are copied without assigning them to the website.
 
@@ -114,7 +115,7 @@ copied when referenced, and unrelated websites' data is excluded. Reports that r
 from migration are omitted instead of pointing to unrelated records on the destination.
 
 Use `--skip-plugin-data=FormAnalytics,Funnels` to exclude the named plugins, or `--skip-plugin-data=all` to exclude
-the data of every plugin listed above. `--skip-logs` also excludes plugin visit
+the data of every plugin listed above and custom alerts. `--skip-logs` also excludes plugin visit
 logs and imported search-console data; `--skip-archives` excludes archived reports. `--dry-run` validates the
 migration without writing data. Unknown ID-like columns cause validation to fail before copying. Plugin schema changes
 may require updated migration definitions. The output identifies site tables without a migration definition.

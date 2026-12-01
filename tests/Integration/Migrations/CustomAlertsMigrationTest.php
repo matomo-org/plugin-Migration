@@ -84,6 +84,24 @@ class CustomAlertsMigrationTest extends IntegrationTestCase
         return [[false, false], [true, false], [false, true], [true, true]];
     }
 
+    public function test_providerSkipsCustomAlertsWhenTheDataOfAllPluginsIsSkipped(): void
+    {
+        $classes = array_map('get_class', (new Provider())->getAllMigrations(false, false, [PluginDataMigrator::SKIP_ALL_PLUGINS]));
+        $this->assertNotContains(CustomAlertsMigration::class, $classes);
+        $this->assertContains(PluginDataMigration::class, $classes);
+    }
+
+    public function test_alertTablesAreReportedAsSkippedWhenTheDataOfAllPluginsIsSkipped(): void
+    {
+        $this->createAlert(1, [1], 'Single site');
+        $this->createHistory(1, 1);
+        $migrator = new PluginDataMigrator(new PluginDefinitions(), [PluginDataMigrator::SKIP_ALL_PLUGINS]);
+
+        $this->assertFalse($migrator->migratesCustomAlerts());
+        $this->assertSame([Common::prefixTable('alert_site'), Common::prefixTable('alert_triggered')], $migrator->getTablesNotMigrated(1, $this->targetDb));
+        $this->assertSame('CustomAlerts', $migrator->getSkippedTablePlugins()[Common::prefixTable('alert_site')] ?? null);
+    }
+
     public function test_providerSkipsInactiveCustomAlerts()
     {
         Manager::getInstance()->deactivatePlugin('CustomAlerts');

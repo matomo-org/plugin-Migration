@@ -18,7 +18,7 @@ class Provider
     /**
      * @param $skipLogs
      * @param $skipArchives
-     * @param string[] $skipPluginData plugins whose data is not migrated
+     * @param string[] $skipPluginData plugins whose data is not migrated, "all" for every plugin and the alerts of CustomAlerts
      * @return BaseMigration[]
      */
     public function getAllMigrations($skipLogs, $skipArchives, array $skipPluginData = [])
@@ -43,10 +43,7 @@ class Provider
         $pluginDataMigrator = new PluginDataMigrator(PluginDefinitions::collect(), $skipPluginData);
         $migrations[] = new PluginDataMigration($pluginDataMigrator, !$skipLogs);
 
-        if (
-            $pluginManager->isPluginActivated('CustomAlerts')
-            && $pluginManager->isPluginLoaded('CustomAlerts')
-        ) {
+        if ($pluginDataMigrator->migratesCustomAlerts()) {
             $migrations[] = new CustomAlertsMigration($pluginDataMigrator);
         }
 
