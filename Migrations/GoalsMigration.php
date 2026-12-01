@@ -32,6 +32,7 @@ class GoalsMigration extends BaseMigration
         }
         return [sprintf(
             'These goals get other IDs on the existing target site, as it has them with other IDs or uses their IDs for other goals: %s. '
+            . 'Reports will not be copied because they reference the source goal IDs. '
             . 'A website tracking them by ID, eg with trackGoal(), needs to use these IDs when tracking into the target Matomo.',
             implode(', ', $newIds)
         )];

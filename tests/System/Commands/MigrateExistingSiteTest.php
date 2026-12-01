@@ -476,6 +476,38 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
         $this->assertSame($before, $this->getTargetSiteCounts($idSite));
     }
 
+    /** @dataProvider getTargetIdsForArchiveWarnings */
+    public function test_offlineTargetExplainsRemappedReportIdsBeforeConfirmation(int $targetGoalId, int $targetDimensionId): void
+    {
+        $idSite = $this->createTargetSite('Offline destination', 'UTC');
+        $targetDb = self::$fixture->targetDb;
+        $goal = Db::fetchRow('SELECT * FROM goal WHERE idsite = 1 AND idgoal = 1');
+        $dimension = Db::fetchRow('SELECT * FROM custom_dimensions WHERE idsite = 1 AND idcustomdimension = 1');
+        $targetDb->insert('goal', array_merge($goal, ['idsite' => $idSite, 'idgoal' => $targetGoalId]));
+        $targetDb->insert('custom_dimensions', array_merge($dimension, ['idsite' => $idSite, 'idcustomdimension' => $targetDimensionId]));
+        $before = $this->getTargetSiteCounts($idSite);
+
+        $this->applicationTester->setInputs(['no']);
+        $this->assertSame(0, $this->runCommand(['--target-idsite' => $idSite, '--target-site-is-offline' => true], true));
+        $output = preg_replace('/\s+/', ' ', $this->applicationTester->getDisplay());
+        $parts = explode('Are you sure you want to migrate', $output, 2);
+        $this->assertCount(2, $parts, $output);
+        $this->assertSame($targetGoalId !== 1, str_contains($parts[0], 'Reports will not be copied because they reference the source goal IDs.'), $parts[0]);
+        $this->assertSame($targetDimensionId !== 1, str_contains($parts[0], 'Reports will not be copied because they reference the source custom dimension IDs.'), $parts[0]);
+        $this->assertStringNotContainsString('Processing SiteMigration', $output);
+        $this->assertSame($before, $this->getTargetSiteCounts($idSite));
+    }
+
+    public static function getTargetIdsForArchiveWarnings(): array
+    {
+        return [
+            'goal remapped' => [10, 1],
+            'custom dimension remapped' => [1, 10],
+            'both remapped' => [10, 10],
+            'matching IDs' => [1, 1],
+        ];
+    }
+
     public function test_dryRunShowsTheSiteIdAvailableForRebuildingReports(): void
     {
         $options = ['--skip-archives' => true, '--dry-run' => true];
