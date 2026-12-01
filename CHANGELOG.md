@@ -1,6 +1,6 @@
 ## Changelog
 
-### 6.1.1
+### 6.1.1 - 2026-12-01
 - Fixed migrating the data of Custom Reports 6.2.0 or later, whose custom metrics can belong to one website
 - Added `--skip-plugin-data=all` to skip the data of every plugin and custom alerts
 
