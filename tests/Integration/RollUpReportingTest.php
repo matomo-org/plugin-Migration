@@ -12,6 +12,7 @@ namespace Piwik\Plugins\Migration\tests\Integration;
 use Piwik\Common;
 use Piwik\Config;
 use Piwik\Db;
+use Piwik\DbHelper;
 use Piwik\Option;
 use Piwik\Plugins\Migration\Migrations\Request;
 use Piwik\Plugins\Migration\PluginData\Definitions\RollUpReporting;
@@ -49,7 +50,7 @@ class RollUpReportingTest extends IntegrationTestCase
         $this->originalDatabase = (string) Db::fetchOne('SELECT DATABASE()');
         $sourceRollUp = Common::prefixTable('site_rollup');
         // the table already exists when RollUpReporting is installed
-        if (!Db::fetchOne('SHOW TABLES LIKE ?', [$sourceRollUp])) {
+        if (!DbHelper::tableExists($sourceRollUp)) {
             Db::query("CREATE TABLE `$sourceRollUp` (parent_idsite INT UNSIGNED NOT NULL, idsite INT UNSIGNED NOT NULL, PRIMARY KEY (parent_idsite, idsite))");
             $this->createdTables[] = $sourceRollUp;
         }

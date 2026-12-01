@@ -92,9 +92,11 @@ class PremiumDefinitionsSchemaTest extends IntegrationTestCase
         }
         $targetDb = new TargetDb(['tables_prefix' => Common::prefixTable('')]);
 
-        $tablesNotMigrated = (new PluginDataMigrator($definitions))->getSiteTablesNotMigrated($targetDb);
+        $migrator = new PluginDataMigrator($definitions);
+        $tablesNotMigrated = $migrator->getSiteTablesNotMigrated($targetDb);
 
         $this->assertSame([], array_values(array_diff($tablesNotMigrated, array_map([Common::class, 'prefixTable'], self::SITE_TABLES_NOT_MIGRATED))), 'A new table with an idsite column needs a migration definition, or an entry in SITE_TABLES_NOT_MIGRATED');
+        $this->assertSame([], array_values(array_intersect(self::SITE_TABLES_NOT_MIGRATED, $migrator->getTablesToMigrate())), 'A migrated table must be removed from SITE_TABLES_NOT_MIGRATED');
     }
 
     /**
