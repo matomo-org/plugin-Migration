@@ -1476,6 +1476,19 @@ class PluginDataMigrator
      */
     public function getTablesNotMigrated(int $idSite, TargetDb $targetDb): array
     {
+        return array_values(array_filter($this->getSiteTablesNotMigrated($targetDb), function (string $prefixedTable) use ($idSite): bool {
+            return (bool) Db::fetchOne(sprintf('SELECT 1 FROM %s WHERE `idsite` = ? LIMIT 1', $this->quoteIdentifier($prefixedTable)), [$idSite]);
+        }));
+    }
+
+    /**
+     * The source tables with an idsite column that are not migrated, see getTablesNotMigrated(), whether or not they
+     * have rows
+     *
+     * @return string[] prefixed table names
+     */
+    public function getSiteTablesNotMigrated(TargetDb $targetDb): array
+    {
         $prefix = Common::prefixTable('');
         $targetPrefix = $targetDb->prefixTable('');
         $knownTables = array_merge(
@@ -1506,10 +1519,7 @@ class PluginDataMigrator
             }
 
             if (in_array('idsite', $this->getSourceColumns($table), true)) {
-                $hasRowsOfSite = Db::fetchOne(sprintf('SELECT 1 FROM %s WHERE `idsite` = ? LIMIT 1', $this->quoteIdentifier($prefixedTable)), [$idSite]);
-                if ($hasRowsOfSite) {
-                    $tablesNotMigrated[] = $prefixedTable;
-                }
+                $tablesNotMigrated[] = $prefixedTable;
             }
         }
         return $tablesNotMigrated;

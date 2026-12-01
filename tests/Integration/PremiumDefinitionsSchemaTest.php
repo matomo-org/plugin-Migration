@@ -32,6 +32,22 @@ use Piwik\Tests\Framework\TestCase\IntegrationTestCase;
 class PremiumDefinitionsSchemaTest extends IntegrationTestCase
 {
     /**
+     * Tables with an idsite column that are deliberately or knowingly not migrated, which the migration output reports
+     */
+    private const SITE_TABLES_NOT_MIGRATED = [
+        // scheduled email reports, see the README
+        'report',
+        // core's bot tracking, and Tag Manager, have no migration yet
+        'log_bot_request',
+        'tagmanager_container',
+        'tagmanager_container_release',
+        'tagmanager_container_version',
+        'tagmanager_tag',
+        'tagmanager_trigger',
+        'tagmanager_variable',
+    ];
+
+    /**
      * @param Fixture $fixture
      */
     protected static function configureFixture($fixture)
@@ -66,6 +82,19 @@ class PremiumDefinitionsSchemaTest extends IntegrationTestCase
         } finally {
             Db::exec("ALTER TABLE `$table` ADD COLUMN idsite INT(11) UNSIGNED NOT NULL DEFAULT 0 AFTER idcustommetric, ADD UNIQUE unique_site_name (`idsite`, `name`), DROP INDEX unique_name");
         }
+    }
+
+    public function test_everyInstalledSiteTableIsMigratedOrKnownNotToBe(): void
+    {
+        $definitions = new PluginDefinitions();
+        foreach (BuiltInDefinitions::get(true) as $definition) {
+            $definitions->add($definition);
+        }
+        $targetDb = new TargetDb(['tables_prefix' => Common::prefixTable('')]);
+
+        $tablesNotMigrated = (new PluginDataMigrator($definitions))->getSiteTablesNotMigrated($targetDb);
+
+        $this->assertSame([], array_values(array_diff($tablesNotMigrated, array_map([Common::class, 'prefixTable'], self::SITE_TABLES_NOT_MIGRATED))), 'A new table with an idsite column needs a migration definition, or an entry in SITE_TABLES_NOT_MIGRATED');
     }
 
     /**

@@ -171,6 +171,7 @@ transforms and report-ID rewrites without a database or licensed plugins, so thi
 `MigratePremiumPluginsTest` additionally creates
 and compares real data through the installed premium plugins; it skips when none are installed.
 `PremiumDefinitionsSchemaTest` validates the definition of each installed premium plugin against its tables, so a
-schema change of a premium plugin fails there. To require all
+schema change of a premium plugin fails there, as does a new table with an `idsite` column that no definition
+describes. To require all
 12 supported premium plugins in a licensed test installation, set `MIGRATION_REQUIRE_PREMIUM_PLUGINS=1` when
 running the suite. Premium packages and license keys must not be included in this repository.
