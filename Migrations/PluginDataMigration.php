@@ -91,6 +91,7 @@ class PluginDataMigration extends BaseMigration
             foreach ($definition->getTables() as $tableDefinition) {
                 // the data stored per key of the site is migrated later, with the visits
                 $hasData = $hasData || !empty($countsPerTable[$tableDefinition->getTable()]['migrated'])
+                    || !empty($countsPerTable[$tableDefinition->getTable()]['present'])
                     || ($this->withVisitData && !empty($tableDefinition->getSiteKeys($request->sourceIdSite)));
             }
             if ($hasData) {

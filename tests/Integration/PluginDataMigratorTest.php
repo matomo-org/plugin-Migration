@@ -19,6 +19,7 @@ use Piwik\Plugins\Migration\PluginData\PluginDataMigrator;
 use Piwik\Plugins\Migration\PluginData\PluginDefinition;
 use Piwik\Plugins\Migration\PluginData\PluginDefinitions;
 use Piwik\Plugins\Migration\PluginData\TableDefinition;
+use Piwik\Plugins\Migration\PluginData\UnresolvableReferenceException;
 use Piwik\Plugins\Migration\TargetDb;
 use Piwik\Tests\Framework\TestCase\IntegrationTestCase;
 
@@ -409,12 +410,20 @@ class PluginDataMigratorTest extends IntegrationTestCase
     public function test_migrateSiteData_copiesTheSharedRowsOfTheSite(): void
     {
         $source = Common::prefixTable('mtest_site_shared');
-        Db::query("INSERT INTO $source (idshared, idsite, name) VALUES (1, 1, 'Site row'), (2, 99, 'Other site row'), (3, 0, 'All websites row'), (4, 1, 'Taken by all websites'), (5, 0, 'Site row')");
+        Db::query("INSERT INTO $source (idshared, idsite, name) VALUES (1, 1, 'Site row'), (2, 99, 'Other site row'), (3, 0, 'All websites row'), (4, 1, 'Taken by all websites'), (5, 0, 'Site row'), (6, 1, 'Reused row')");
         $this->targetDb->insert('mtest_site_shared', ['idshared' => 10, 'idsite' => 5, 'name' => 'Site row']);
         $this->targetDb->insert('mtest_site_shared', ['idshared' => 11, 'idsite' => 0, 'name' => 'Taken by all websites']);
+        $this->targetDb->insert('mtest_site_shared', ['idshared' => 12, 'idsite' => 2, 'name' => 'Reused row']);
         $tableDefinition = TableDefinition::shared('mtest_site_shared', 'idshared', ['idsite', 'name'])
             ->transforms('idsite', function ($idSite, array $row, IdResolver $resolver) {
-                return (string) $idSite === '0' ? $idSite : $resolver->resolve(TableDefinition::SITE, $idSite);
+                if ((string) $idSite === '0') {
+                    return $idSite;
+                }
+                $targetIdSite = $resolver->resolve(TableDefinition::SITE, $idSite);
+                if ($targetIdSite === null) {
+                    throw new UnresolvableReferenceException('The site was not migrated');
+                }
+                return $targetIdSite;
             })
             ->keepsUnique('name')
             ->copiesRowsOfSite('idsite');
@@ -430,15 +439,23 @@ class PluginDataMigratorTest extends IntegrationTestCase
         $request->idMaps->set(TableDefinition::SITE, 1, 2);
 
         $counts = $migrator->migrateSiteData($request, $this->targetDb);
-        // a row of all websites is only copied when referenced
-        $migrator->copySharedRow($tableDefinition, 5, new IdResolver($request->idMaps, $migrator, new LogActionMigration(), $this->targetDb), $this->targetDb);
+        $this->assertSame(['migrated' => 2, 'present' => 1, 'skipped' => 0], $counts['mtest_site_shared']);
 
-        $this->assertSame(2, $counts['mtest_site_shared']['migrated']);
+        // a row of all websites is only copied when referenced
+        $resolver = new IdResolver($request->idMaps, $migrator, new LogActionMigration(), $this->targetDb);
+        $migrator->copySharedRow($tableDefinition, 5, $resolver, $this->targetDb);
+        $migrator->copySharedRow($tableDefinition, 2, $resolver, $this->targetDb);
+        // resolving a row again doesn't count it again
+        $migrator->copySharedRow($tableDefinition, 5, $resolver, $this->targetDb);
+        $migrator->copySharedRow($tableDefinition, 2, $resolver, $this->targetDb);
+        $this->assertSame(['migrated' => 3, 'present' => 1, 'skipped' => 1], $migrator->getSharedRowCounts('mtest_site_shared'));
+
         // the name of a row of the site only has to be free among the rows of the site and of all websites, the name
         // of a row of all websites among all rows
         $this->assertEquals([
             ['idsite' => '5', 'name' => 'Site row'],
             ['idsite' => '0', 'name' => 'Taken by all websites'],
+            ['idsite' => '2', 'name' => 'Reused row'],
             ['idsite' => '2', 'name' => 'Site row'],
             ['idsite' => '2', 'name' => 'Taken by all websites (2)'],
             ['idsite' => '0', 'name' => 'Site row (2)'],

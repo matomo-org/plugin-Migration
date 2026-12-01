@@ -79,6 +79,13 @@ class PluginDataMigrator
      */
     private $sharedRowIds = [];
 
+    /**
+     * Keyed by source ID, so a row that is resolved again, or skipped again since skips aren't cached, counts once.
+     *
+     * @var array<string, array<int|string, 'migrated'|'present'|'skipped'>>
+     */
+    private $sharedRowOutcomes = [];
+
     /** @var array<string, array<int|string, true>> source rows replaced by a site-specific row */
     private $deduplicatedRowIds = [];
 
@@ -667,7 +674,7 @@ class PluginDataMigrator
     /**
      * Copies the tables belonging to the site.
      *
-     * @return array<string, array{migrated: int, skipped: int, existing: int, duplicate: int}> number of migrated and skipped rows per table
+     * @return array<string, array{migrated: int, skipped: int, existing?: int, duplicate?: int, present?: int}> number of migrated and skipped rows per table
      */
     public function migrateSiteData(Request $request, TargetDb $targetDb): array
     {
@@ -681,16 +688,30 @@ class PluginDataMigrator
         }
         foreach ($this->getTablesOfPhase(self::PHASE_SHARED) as $tableDefinition) {
             if ($tableDefinition->getSharedSiteColumn() !== null) {
-                $counts[$tableDefinition->getTable()] = $this->copySharedRowsOfSite($tableDefinition, (int) $request->sourceIdSite, $resolver, $targetDb);
+                $this->copySharedRowsOfSite($tableDefinition, (int) $request->sourceIdSite, $resolver, $targetDb);
+                // includes the rows of all websites that the rows copied so far reference
+                $counts[$tableDefinition->getTable()] = $this->getSharedRowCounts($tableDefinition->getTable());
             }
         }
         return $counts;
     }
 
     /**
-     * @return array{migrated: int, skipped: int, existing: int, duplicate: int}
+     * Counts the rows of a shared table resolved so far: copied, matched to a row the target had already, or skipped
+     * as they reference data that wasn't migrated.
+     *
+     * @return array{migrated: int, present: int, skipped: int}
      */
-    private function copySharedRowsOfSite(TableDefinition $tableDefinition, int $idSite, IdResolver $resolver, TargetDb $targetDb): array
+    public function getSharedRowCounts(string $table): array
+    {
+        $counts = ['migrated' => 0, 'present' => 0, 'skipped' => 0];
+        foreach ($this->sharedRowOutcomes[$table] ?? [] as $outcome) {
+            $counts[$outcome]++;
+        }
+        return $counts;
+    }
+
+    private function copySharedRowsOfSite(TableDefinition $tableDefinition, int $idSite, IdResolver $resolver, TargetDb $targetDb): void
     {
         $idColumn = (string) $tableDefinition->getAutoIncrementColumn();
         $rows = $this->fetchRows(sprintf(
@@ -701,12 +722,9 @@ class PluginDataMigrator
             $this->quoteIdentifier($idColumn)
         ), [$idSite]);
 
-        $counts = ['migrated' => 0, 'skipped' => 0, 'existing' => 0, 'duplicate' => 0];
         foreach ($rows as $row) {
-            $targetId = $this->copySharedRow($tableDefinition, $row[$idColumn], $resolver, $targetDb);
-            $counts[$targetId === null ? 'skipped' : 'migrated']++;
+            $this->copySharedRow($tableDefinition, $row[$idColumn], $resolver, $targetDb);
         }
-        return $counts;
     }
 
     /**
@@ -1220,6 +1238,7 @@ class PluginDataMigrator
 
         $targetRow = $this->transformRow($tableDefinition, $rows[0], $this->getSourceColumns($table), $resolver);
         if ($targetRow === null) {
+            $this->sharedRowOutcomes[$table][$sourceId] = 'skipped';
             return null;
         }
         unset($targetRow[$autoIncrementColumn]);
@@ -1254,6 +1273,7 @@ class PluginDataMigrator
             }
         }
 
+        $this->sharedRowOutcomes[$table][$sourceId] = $targetId === null ? 'migrated' : 'present';
         if ($targetId === null) {
             $targetId = $targetDb->insert($table, $targetRow);
         }

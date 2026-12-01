@@ -21,6 +21,7 @@ use Piwik\Plugins\Migration\Migrations\CustomAlertsMigration;
 use Piwik\Plugins\Migration\Migrations\PluginDataMigration;
 use Piwik\Plugins\Migration\Migrations\Provider;
 use Piwik\Plugins\Migration\Migrations\Request;
+use Piwik\Plugins\Migration\PluginData\IdResolver;
 use Piwik\Plugins\Migration\PluginData\PluginDataMigrator;
 use Piwik\Plugins\Migration\PluginData\PluginDefinition;
 use Piwik\Plugins\Migration\PluginData\PluginDefinitions;
@@ -313,6 +314,38 @@ class CustomAlertsMigrationTest extends IntegrationTestCase
         $this->assertSame([], $migrator->getTablesNotMigrated(1, $this->targetDb));
     }
 
+    public function test_logsTheMetricsOfAllWebsitesCopiedForAlerts(): void
+    {
+        $table = 'custom_metrics';
+        if (Db::fetchOne('SHOW TABLES LIKE ?', [Common::prefixTable($table)])) {
+            $this->markTestSkipped('Custom Reports is installed, and its metrics table must not be replaced');
+        }
+        foreach ([Common::prefixTable($table), $this->targetDb->prefixTable($table)] as $name) {
+            Db::query('CREATE TABLE ' . Db::get()->quoteIdentifier([$name]) . ' (idcustommetric INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, idsite INT UNSIGNED NOT NULL, name VARCHAR(100)) ENGINE=InnoDB');
+            $this->extraTables[] = $name;
+        }
+        Db::query('INSERT INTO ' . Common::prefixTable($table) . " (idcustommetric, idsite, name) VALUES (3, 0, 'Alert metric'), (4, 0, 'Reused metric')");
+        $this->targetDb->insert($table, ['idcustommetric' => 50, 'idsite' => 0, 'name' => 'Reused metric']);
+        $migrator = $this->createPremiumReports(false, TableDefinition::shared($table, 'idcustommetric', ['idsite', 'name'])
+            ->transforms('idsite', function ($idSite, array $row, IdResolver $resolver) {
+                return (string) $idSite === '0' ? $idSite : $resolver->resolve(TableDefinition::SITE, $idSite);
+            })
+            ->keepsUnique('name')
+            ->copiesRowsOfSite('idsite'));
+        $this->createPremiumAlert(1, [1]);
+
+        $messages = [];
+        foreach ([new PluginDataMigration($migrator, true), new CustomAlertsMigration($migrator)] as $migration) {
+            $migration->onLog(function ($message) use (&$messages) {
+                $messages[] = $message;
+            });
+            $migration->migrate($this->request, $this->targetDb);
+        }
+
+        $this->assertContains('Migrated 0 rows of custom_metrics', $messages);
+        $this->assertContains('Migrated 1 rows of custom_metrics for custom alerts, 1 rows the target had already', $messages);
+    }
+
     /** @dataProvider getUnresolvedPremiumReferences */
     public function test_unresolvedPremiumReferencesRollBackTheCombinedMigration($table, $column, $value, $skipPlugin)
     {
@@ -405,7 +438,7 @@ class CustomAlertsMigrationTest extends IntegrationTestCase
         return ['real migration' => [false], 'dry run' => [true]];
     }
 
-    private function createPremiumReports(bool $skipPlugin = false): PluginDataMigrator
+    private function createPremiumReports(bool $skipPlugin = false, ?TableDefinition $metrics = null): PluginDataMigrator
     {
         $table = 'mtest_alert_report';
         foreach ([Common::prefixTable($table), $this->targetDb->prefixTable($table)] as $name) {
@@ -417,6 +450,9 @@ class CustomAlertsMigrationTest extends IntegrationTestCase
         }
         $this->targetDb->insert($table, ['idreport' => 100, 'idsite' => 77, 'name' => 'Existing destination report']);
         $definition = new PluginDefinition('Migration');
+        if ($metrics !== null) {
+            $definition->addTable($metrics);
+        }
         $definition->addTable(TableDefinition::forSite($table)->autoIncrement('idreport')->identifiedBy('name')->includesRowsOfSeveralSites('idsite = 0'));
         $definition->identifiesReportsBy('idCustomReport', $table);
         $definition->renamesArchiveRecords('/^CustomReports_customreport_(\d+)(?=_)/', $table);
