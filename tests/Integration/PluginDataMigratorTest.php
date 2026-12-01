@@ -409,16 +409,17 @@ class PluginDataMigratorTest extends IntegrationTestCase
     public function test_migrateSiteData_copiesTheSharedRowsOfTheSite(): void
     {
         $source = Common::prefixTable('mtest_site_shared');
-        Db::query("INSERT INTO $source (idshared, idsite, name) VALUES (1, 1, 'Site row'), (2, 99, 'Other site row'), (3, 0, 'All websites row'), (4, 1, 'Taken by all websites')");
+        Db::query("INSERT INTO $source (idshared, idsite, name) VALUES (1, 1, 'Site row'), (2, 99, 'Other site row'), (3, 0, 'All websites row'), (4, 1, 'Taken by all websites'), (5, 0, 'Site row')");
         $this->targetDb->insert('mtest_site_shared', ['idshared' => 10, 'idsite' => 5, 'name' => 'Site row']);
         $this->targetDb->insert('mtest_site_shared', ['idshared' => 11, 'idsite' => 0, 'name' => 'Taken by all websites']);
-        $definition = new PluginDefinition(self::PLUGIN_NAME);
-        $definition->addTable(TableDefinition::shared('mtest_site_shared', 'idshared', ['idsite', 'name'])
+        $tableDefinition = TableDefinition::shared('mtest_site_shared', 'idshared', ['idsite', 'name'])
             ->transforms('idsite', function ($idSite, array $row, IdResolver $resolver) {
                 return (string) $idSite === '0' ? $idSite : $resolver->resolve(TableDefinition::SITE, $idSite);
             })
             ->keepsUnique('name')
-            ->copiesRowsOfSite('idsite'));
+            ->copiesRowsOfSite('idsite');
+        $definition = new PluginDefinition(self::PLUGIN_NAME);
+        $definition->addTable($tableDefinition);
         $definitions = new PluginDefinitions();
         $definitions->add($definition);
         $migrator = new PluginDataMigrator($definitions);
@@ -429,14 +430,18 @@ class PluginDataMigratorTest extends IntegrationTestCase
         $request->idMaps->set(TableDefinition::SITE, 1, 2);
 
         $counts = $migrator->migrateSiteData($request, $this->targetDb);
+        // a row of all websites is only copied when referenced
+        $migrator->copySharedRow($tableDefinition, 5, new IdResolver($request->idMaps, $migrator, new LogActionMigration(), $this->targetDb), $this->targetDb);
 
         $this->assertSame(2, $counts['mtest_site_shared']['migrated']);
-        // the name of a row of the site only has to be free among the rows of the site and of all websites
+        // the name of a row of the site only has to be free among the rows of the site and of all websites, the name
+        // of a row of all websites among all rows
         $this->assertEquals([
             ['idsite' => '5', 'name' => 'Site row'],
             ['idsite' => '0', 'name' => 'Taken by all websites'],
             ['idsite' => '2', 'name' => 'Site row'],
             ['idsite' => '2', 'name' => 'Taken by all websites (2)'],
+            ['idsite' => '0', 'name' => 'Site row (2)'],
         ], $this->targetDb->fetchAll('SELECT idsite, name FROM ' . self::TARGET_PREFIX . 'mtest_site_shared ORDER BY idshared'));
     }
 
