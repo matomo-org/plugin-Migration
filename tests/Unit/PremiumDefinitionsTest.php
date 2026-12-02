@@ -13,10 +13,12 @@ use PHPUnit\Framework\TestCase;
 use Piwik\DataTable\Row;
 use Piwik\Plugins\Migration\Migrations\LogActionMigration;
 use Piwik\Plugins\Migration\PluginData\BuiltInDefinitions;
+use Piwik\Plugins\Migration\PluginData\Definitions\CustomReports;
 use Piwik\Plugins\Migration\PluginData\IdMaps;
 use Piwik\Plugins\Migration\PluginData\IdResolver;
 use Piwik\Plugins\Migration\PluginData\PluginDataMigrator;
 use Piwik\Plugins\Migration\PluginData\PluginDefinitions;
+use Piwik\Plugins\Migration\PluginData\UnresolvableReferenceException;
 use Piwik\Plugins\Migration\TargetDb;
 
 /**
@@ -113,6 +115,8 @@ class PremiumDefinitionsTest extends TestCase
                 '{{site7_goal_7_conversion}} + {{site7_nb_uniq_customdimension_customdimension7}} + {{site99_goal_7_conversion}} + {{nb_visits}}',
                 '{{site101_goal_102_conversion}} + {{site101_nb_uniq_customdimension_customdimension103}} + {{site99_goal_7_conversion}} + {{nb_visits}}'],
             'formula null' => ['CustomReports', 'custom_metrics', 'formula', null, null],
+            'metric of all websites' => ['CustomReports', 'custom_metrics', 'idsite', '0', '0'],
+            'metric of the migrated site' => ['CustomReports', 'custom_metrics', 'idsite', '7', 101],
             'multiple websites become site specific' => ['CustomReports', 'custom_reports', 'multiple_idsites', '7,99', ''],
             'nullable website list' => ['CustomReports', 'custom_reports', 'multiple_idsites', null, null],
             'report segment includes premium and core IDs' => ['CustomReports', 'custom_reports', 'segment_filter',
@@ -150,6 +154,35 @@ class PremiumDefinitionsTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('custom metric 19: its formula references unrelated source website 101');
         $transform('{{site101_goal_7_conversion}} / {{nb_visits}}', ['idcustommetric' => 19], $this->resolver);
+    }
+
+    public function test_metricOfAnotherWebsiteIsLeftOut(): void
+    {
+        $transform = $this->getTransform('CustomReports', 'custom_metrics', 'idsite');
+
+        $this->expectException(UnresolvableReferenceException::class);
+        $this->expectExceptionMessage('The custom metric 19 belongs to website 8, which is not the migrated website');
+        $transform('8', ['idcustommetric' => 19], $this->resolver);
+    }
+
+    public function test_metricsBeforeCustomReports620BelongToAllWebsites(): void
+    {
+        $metrics = CustomReports::get(false)->getTables()[0];
+
+        $this->assertSame('custom_metrics', $metrics->getTable());
+        $this->assertSame(['name', 'formula'], $metrics->getMatchColumns());
+        $this->assertArrayNotHasKey('idsite', $metrics->getTransforms());
+        $this->assertNull($metrics->getSharedSiteColumn());
+    }
+
+    public function test_metricsOfTheSiteAreCopiedSinceCustomReports620(): void
+    {
+        $metrics = CustomReports::get(true)->getTables()[0];
+
+        $this->assertSame('custom_metrics', $metrics->getTable());
+        $this->assertSame('idsite', $metrics->getSharedSiteColumn());
+        // a metric of another website is left out before its formula could reject it
+        $this->assertSame(['idsite', 'formula'], array_keys($metrics->getTransforms()));
     }
 
     public static function getDestinationSiteIdTypes(): array

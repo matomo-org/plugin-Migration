@@ -157,10 +157,10 @@ class MigratePluginDataTest extends ConsoleCommandTestCase
     }
 
     /** @dataProvider getSkippedSegmentModes */
-    public function test_runMigration_rejectsSegmentsOfSkippedPlugins(bool $dryRun): void
+    public function test_runMigration_rejectsSegmentsOfSkippedPlugins(bool $dryRun, string $skippedPlugins): void
     {
         $before = $this->getTargetRowCounts();
-        $result = $this->runCommand(['--skip-plugin-data' => 'Migration', '--dry-run' => $dryRun]);
+        $result = $this->runCommand(['--skip-plugin-data' => $skippedPlugins, '--dry-run' => $dryRun]);
 
         $this->assertSame(1, $result, $this->applicationTester->getDisplay());
         $this->assertStringContainsString('missing or excluded plugin data', $this->applicationTester->getDisplay());
@@ -170,7 +170,7 @@ class MigratePluginDataTest extends ConsoleCommandTestCase
 
     public static function getSkippedSegmentModes(): array
     {
-        return ['real migration' => [false], 'dry run' => [true]];
+        return ['real migration' => [false, 'Migration'], 'dry run' => [true, 'Migration'], 'all plugins' => [true, 'all']];
     }
 
     public function test_runMigration_rejectsSkipPluginDataWithoutValue(): void

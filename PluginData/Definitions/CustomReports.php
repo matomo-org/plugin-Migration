@@ -9,29 +9,43 @@
 
 namespace Piwik\Plugins\Migration\PluginData\Definitions;
 
+use Piwik\Common;
+use Piwik\DbHelper;
 use Piwik\Plugins\Migration\PluginData\IdResolver;
 use Piwik\Plugins\Migration\PluginData\PluginDefinition;
 use Piwik\Plugins\Migration\PluginData\TableDefinition;
+use Piwik\Plugins\Migration\PluginData\UnresolvableReferenceException;
 
 /**
- * The custom reports of the site, and the custom metrics they use, which are shared by all sites.
+ * The custom reports of the site, and the custom metrics they use.
  *
  * The reports of all websites and of several websites are shown for the site and archived for it, they are copied as
  * reports of the site. A report on the page of another report, in the category of custom reports, has the ID of that
- * report as subcategory.
+ * report as subcategory. Since CustomReports 6.2.0 a custom metric belongs to one site or, with idsite 0, to all sites;
+ * before, all custom metrics were shared by all sites.
  */
 final class CustomReports
 {
     private const CATEGORY = 'CustomReports_CustomReports';
 
-    public static function get(): PluginDefinition
+    /**
+     * @param bool $metricsBelongToSites whether the custom metrics have the idsite column of CustomReports 6.2.0+,
+     *                                   see metricsBelongToSites()
+     */
+    public static function get(bool $metricsBelongToSites = true): PluginDefinition
     {
         $definition = new PluginDefinition('CustomReports');
 
         // a custom metric of the target with the same name and formula is used, another one with the same name keeps it
-        $definition->addTable(TableDefinition::shared('custom_metrics', 'idcustommetric', ['name', 'formula'])
-            ->transforms('formula', [self::class, 'pointFormulaToTargetIds'])
-            ->keepsUnique('name'));
+        $metrics = TableDefinition::shared('custom_metrics', 'idcustommetric', $metricsBelongToSites ? ['idsite', 'name', 'formula'] : ['name', 'formula']);
+        if ($metricsBelongToSites) {
+            // before the formula, whose transform would reject a metric of another website rather than leave it out
+            $metrics->transforms('idsite', [self::class, 'pointMetricSiteToTargetId'])
+                ->copiesRowsOfSite('idsite');
+        }
+        $metrics->transforms('formula', [self::class, 'pointFormulaToTargetIds'])
+            ->keepsUnique('name');
+        $definition->addTable($metrics);
         $definition->addTable(TableDefinition::forSite('custom_reports')
             ->autoIncrement('idcustomreport')
             ->includesRowsOfSeveralSites('idsite = 0 OR (idsite = -1 AND FIND_IN_SET(?, multiple_idsites))')
@@ -61,11 +75,49 @@ final class CustomReports
 
         $definition->addNote(
             'The custom reports of all websites or of several websites are copied as reports of the site, so they do not change the other websites of the target Matomo. '
-            . 'The custom metrics they use are shared by all websites: a custom metric the target Matomo has with the same name and formula is used, '
+            . ($metricsBelongToSites
+                ? 'The custom metrics of the site are copied as custom metrics of the site, and the custom metrics of all websites that copied reports or alerts use stay metrics of all websites. '
+                    . 'A custom metric the target Matomo has with the same website, name and formula is used, '
+                : 'The custom metrics they use are shared by all websites: a custom metric the target Matomo has with the same name and formula is used, ')
             . 'a copy of a custom metric whose name the target Matomo uses for another one gets a number appended to its name.'
         );
 
         return $definition;
+    }
+
+    /**
+     * Whether the custom metrics of the source belong to sites, which they do since CustomReports 6.2.0. Without the
+     * table the plugin isn't installed and its data isn't migrated, so the definition of the current version is used.
+     */
+    public static function metricsBelongToSites(): bool
+    {
+        $table = Common::prefixTable('custom_metrics');
+        return !DbHelper::tableExists($table) || array_key_exists('idsite', DbHelper::getTableColumns($table));
+    }
+
+    /**
+     * A custom metric of all sites keeps idsite 0, one of the migrated site belongs to the target site. A reference to
+     * a metric of another site, which CustomReports only leaves in deleted reports, is left out.
+     *
+     * @param mixed $idSite
+     * @param array<string, mixed> $row
+     * @return mixed
+     */
+    public static function pointMetricSiteToTargetId($idSite, array $row, IdResolver $resolver)
+    {
+        if (!is_scalar($idSite) || (string) $idSite === '0') {
+            return $idSite;
+        }
+        $targetIdSite = $resolver->resolve(TableDefinition::SITE, $idSite);
+        if ($targetIdSite === null) {
+            $metricId = $row['idcustommetric'] ?? null;
+            throw new UnresolvableReferenceException(sprintf(
+                'The custom metric %s belongs to website %s, which is not the migrated website',
+                is_scalar($metricId) ? $metricId : '(unknown)',
+                $idSite
+            ));
+        }
+        return $targetIdSite;
     }
 
     /**

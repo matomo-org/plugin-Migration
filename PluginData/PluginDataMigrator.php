@@ -52,6 +52,13 @@ class PluginDataMigrator
      */
     private const TABLES_MIGRATED_BY_CORE_MIGRATIONS = ['custom_dimensions'];
 
+    public const SKIP_ALL_PLUGINS = 'all';
+
+    /**
+     * Migrated by CustomAlertsMigration, after the premium-report ID maps have been built
+     */
+    private const CUSTOM_ALERTS_TABLES = ['alert', 'alert_site', 'alert_triggered'];
+
     /**
      * @var PluginDefinitions
      */
@@ -63,9 +70,21 @@ class PluginDataMigrator
     private $skippedPlugins;
 
     /**
+     * @var bool
+     */
+    private $skipsAllPlugins;
+
+    /**
      * @var array<string, array<int|string, int|string>>
      */
     private $sharedRowIds = [];
+
+    /**
+     * Keyed by source ID, so a row that is resolved again, or skipped again since skips aren't cached, counts once.
+     *
+     * @var array<string, array<int|string, 'migrated'|'present'|'skipped'>>
+     */
+    private $sharedRowOutcomes = [];
 
     /** @var array<string, array<int|string, true>> source rows replaced by a site-specific row */
     private $deduplicatedRowIds = [];
@@ -147,12 +166,31 @@ class PluginDataMigrator
     private $tablesToMigrate;
 
     /**
-     * @param string[] $skippedPlugins plugins whose data is not migrated
+     * @param string[] $skippedPlugins plugins whose data is not migrated, "all" for every plugin
      */
     public function __construct(PluginDefinitions $definitions, array $skippedPlugins = [])
     {
         $this->definitions = $definitions;
+        $this->skipsAllPlugins = in_array(self::SKIP_ALL_PLUGINS, $skippedPlugins, true);
+        if ($this->skipsAllPlugins) {
+            $skippedPlugins = array_values(array_unique(array_merge(array_diff($skippedPlugins, [self::SKIP_ALL_PLUGINS]), $this->getPluginNames())));
+        }
         $this->skippedPlugins = $skippedPlugins;
+    }
+
+    /**
+     * Whether the alerts of CustomAlerts are migrated: it is active on the source and the data of all plugins is not
+     * skipped
+     */
+    public function migratesCustomAlerts(): bool
+    {
+        return !$this->skipsAllPlugins && $this->isCustomAlertsActive();
+    }
+
+    private function isCustomAlertsActive(): bool
+    {
+        $pluginManager = Plugin\Manager::getInstance();
+        return $pluginManager->isPluginActivated('CustomAlerts') && $pluginManager->isPluginLoaded('CustomAlerts');
     }
 
     /**
@@ -529,6 +567,9 @@ class PluginDataMigrator
         if ($tableDefinition->getUniqueValueColumn() !== null && (!$tableDefinition->isShared() || !in_array($tableDefinition->getUniqueValueColumn(), $tableDefinition->getMatchColumns(), true))) {
             $errors[] = sprintf('The table "%s" of plugin %s keeps the column "%s" unique, which is only supported for shared tables matching rows by this column.', $table, $pluginName, $tableDefinition->getUniqueValueColumn());
         }
+        if ($tableDefinition->getSharedSiteColumn() !== null && ($phase !== self::PHASE_SHARED || !in_array($tableDefinition->getSharedSiteColumn(), $this->getSourceColumns($table), true))) {
+            $errors[] = sprintf('The table "%s" of plugin %s copies the rows of the site, which is only supported for shared tables having the site column "%s".', $table, $pluginName, $tableDefinition->getSharedSiteColumn());
+        }
         if (
             $tableDefinition->getSeveralSitesCondition() !== null
             && ($phase !== self::PHASE_SITE || $tableDefinition->getParentTable() !== TableDefinition::SITE || $tableDefinition->getSiteLinkTable() !== null
@@ -651,7 +692,7 @@ class PluginDataMigrator
     /**
      * Copies the tables belonging to the site.
      *
-     * @return array<string, array{migrated: int, skipped: int, existing: int, duplicate: int}> number of migrated and skipped rows per table
+     * @return array<string, array{migrated: int, skipped: int, existing?: int, duplicate?: int, present?: int}> number of migrated and skipped rows per table
      */
     public function migrateSiteData(Request $request, TargetDb $targetDb): array
     {
@@ -678,6 +719,13 @@ class PluginDataMigrator
             $this->addedConfigurationIds = [];
             $this->matchedConfigurationChildren = [];
         }
+        foreach ($this->getTablesOfPhase(self::PHASE_SHARED) as $tableDefinition) {
+            if ($tableDefinition->getSharedSiteColumn() !== null) {
+                $this->copySharedRowsOfSite($tableDefinition, (int) $request->sourceIdSite, $resolver, $targetDb);
+                // includes the rows of all websites that the rows copied so far reference
+                $counts[$tableDefinition->getTable()] = $this->getSharedRowCounts($tableDefinition->getTable());
+            }
+        }
         return $counts;
     }
 
@@ -693,6 +741,37 @@ class PluginDataMigrator
         }
         if ($this->existingConfigurationDiffers && $request->archivesNotCopiedReason === null) {
             $request->archivesNotCopiedReason = 'existing premium configuration differs from the source definitions, so copied reports would not match the destination settings';
+        }
+    }
+
+    /**
+     * Counts the rows of a shared table resolved so far: copied, matched to a row the target had already, or skipped
+     * as they reference data that wasn't migrated.
+     *
+     * @return array{migrated: int, present: int, skipped: int}
+     */
+    public function getSharedRowCounts(string $table): array
+    {
+        $counts = ['migrated' => 0, 'present' => 0, 'skipped' => 0];
+        foreach ($this->sharedRowOutcomes[$table] ?? [] as $outcome) {
+            $counts[$outcome]++;
+        }
+        return $counts;
+    }
+
+    private function copySharedRowsOfSite(TableDefinition $tableDefinition, int $idSite, IdResolver $resolver, TargetDb $targetDb): void
+    {
+        $idColumn = (string) $tableDefinition->getAutoIncrementColumn();
+        $rows = $this->fetchRows(sprintf(
+            'SELECT %s FROM %s WHERE %s = ? ORDER BY %s',
+            $this->quoteIdentifier($idColumn),
+            $this->quoteSourceTable($tableDefinition->getTable()),
+            $this->quoteIdentifier((string) $tableDefinition->getSharedSiteColumn()),
+            $this->quoteIdentifier($idColumn)
+        ), [$idSite]);
+
+        foreach ($rows as $row) {
+            $this->copySharedRow($tableDefinition, $row[$idColumn], $resolver, $targetDb);
         }
     }
 
@@ -1296,7 +1375,8 @@ class PluginDataMigrator
      * Copies a row of a shared table unless it was copied before or the target has the same row.
      *
      * @param int|string $sourceId
-     * @return int|string|null the target ID, or null if the source row doesn't exist
+     * @return int|string|null the target ID, or null if the source row doesn't exist or references data that wasn't
+     *                         migrated
      */
     public function copySharedRow(TableDefinition $tableDefinition, $sourceId, IdResolver $resolver, TargetDb $targetDb)
     {
@@ -1313,6 +1393,7 @@ class PluginDataMigrator
 
         $targetRow = $this->transformRow($tableDefinition, $rows[0], $this->getSourceColumns($table), $resolver);
         if ($targetRow === null) {
+            $this->sharedRowOutcomes[$table][$sourceId] = 'skipped';
             return null;
         }
         unset($targetRow[$autoIncrementColumn]);
@@ -1342,11 +1423,12 @@ class PluginDataMigrator
                 $targetRow[$uniqueColumn] = $base . $suffix;
             }
             $targetId = $this->findMatchingSharedRow($tableDefinition, $targetRow, $targetDb);
-            if ($uniqueColumn === null || !$this->isValueTaken($table, $uniqueColumn, $targetRow[$uniqueColumn], $targetDb)) {
+            if ($uniqueColumn === null || !$this->isValueTaken($tableDefinition, $uniqueColumn, $targetRow, $targetDb)) {
                 break;
             }
         }
 
+        $this->sharedRowOutcomes[$table][$sourceId] = $targetId === null ? 'migrated' : 'present';
         if ($targetId === null) {
             $targetId = $targetDb->insert($table, $targetRow);
         }
@@ -1374,11 +1456,21 @@ class PluginDataMigrator
     }
 
     /**
-     * @param mixed $value
+     * With a site column, see TableDefinition::copiesRowsOfSite(), the value of a row of a site is only taken by the
+     * rows of that site and of all websites (site 0), the value of a row of all websites by any row.
+     *
+     * @param array<string, mixed> $targetRow
      */
-    private function isValueTaken(string $table, string $column, $value, TargetDb $targetDb): bool
+    private function isValueTaken(TableDefinition $tableDefinition, string $column, array $targetRow, TargetDb $targetDb): bool
     {
-        return (bool) $targetDb->fetchRow(sprintf('SELECT 1 FROM %s WHERE %s = ? LIMIT 1', $targetDb->quoteTable($table), $targetDb->quoteIdentifier($column)), [$value]);
+        $where = sprintf('%s = ?', $targetDb->quoteIdentifier($column));
+        $bind = [$targetRow[$column]];
+        $siteColumn = $tableDefinition->getSharedSiteColumn();
+        if ($siteColumn !== null && !empty($targetRow[$siteColumn])) {
+            $where .= sprintf(' AND %s IN (?, 0)', $targetDb->quoteIdentifier($siteColumn));
+            $bind[] = $targetRow[$siteColumn];
+        }
+        return (bool) $targetDb->fetchRow(sprintf('SELECT 1 FROM %s WHERE %s LIMIT 1', $targetDb->quoteTable($tableDefinition->getTable()), $where), $bind);
     }
 
     /**
@@ -1557,7 +1649,7 @@ class PluginDataMigrator
     }
 
     /**
-     * @return array<string, string> prefixed table name => explicitly skipped plugin
+     * @return array<string, string> prefixed table name => explicitly skipped plugin, CustomAlerts when all are skipped
      */
     public function getSkippedTablePlugins(): array
     {
@@ -1574,6 +1666,11 @@ class PluginDataMigrator
                 $tables[Common::prefixTable($table)] = $pluginName;
             }
         }
+        if ($this->skipsAllPlugins && $this->isCustomAlertsActive()) {
+            foreach (self::CUSTOM_ALERTS_TABLES as $table) {
+                $tables[Common::prefixTable($table)] = 'CustomAlerts';
+            }
+        }
         return $tables;
     }
 
@@ -1585,6 +1682,19 @@ class PluginDataMigrator
      */
     public function getTablesNotMigrated(int $idSite, TargetDb $targetDb): array
     {
+        return array_values(array_filter($this->getSiteTablesNotMigrated($targetDb), function (string $prefixedTable) use ($idSite): bool {
+            return (bool) Db::fetchOne(sprintf('SELECT 1 FROM %s WHERE `idsite` = ? LIMIT 1', $this->quoteIdentifier($prefixedTable)), [$idSite]);
+        }));
+    }
+
+    /**
+     * The source tables with an idsite column that are not migrated, see getTablesNotMigrated(), whether or not they
+     * have rows
+     *
+     * @return string[] prefixed table names
+     */
+    public function getSiteTablesNotMigrated(TargetDb $targetDb): array
+    {
         $prefix = Common::prefixTable('');
         $targetPrefix = $targetDb->prefixTable('');
         $knownTables = array_merge(
@@ -1592,10 +1702,8 @@ class PluginDataMigrator
             self::TABLES_MIGRATED_BY_CORE_MIGRATIONS,
             $this->getTablesToMigrate()
         );
-        $pluginManager = Plugin\Manager::getInstance();
-        if ($pluginManager->isPluginActivated('CustomAlerts') && $pluginManager->isPluginLoaded('CustomAlerts')) {
-            // Provider migrates these tables separately, after the premium-report ID maps have been built.
-            $knownTables = array_merge($knownTables, ['alert', 'alert_site', 'alert_triggered']);
+        if ($this->migratesCustomAlerts()) {
+            $knownTables = array_merge($knownTables, self::CUSTOM_ALERTS_TABLES);
         }
 
         $tablesNotMigrated = [];
@@ -1615,10 +1723,7 @@ class PluginDataMigrator
             }
 
             if (in_array('idsite', $this->getSourceColumns($table), true)) {
-                $hasRowsOfSite = Db::fetchOne(sprintf('SELECT 1 FROM %s WHERE `idsite` = ? LIMIT 1', $this->quoteIdentifier($prefixedTable)), [$idSite]);
-                if ($hasRowsOfSite) {
-                    $tablesNotMigrated[] = $prefixedTable;
-                }
+                $tablesNotMigrated[] = $prefixedTable;
             }
         }
         return $tablesNotMigrated;

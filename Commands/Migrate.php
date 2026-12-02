@@ -42,7 +42,7 @@ class Migrate extends ConsoleCommand
         $this->addRequiredValueOption('end-date', null, 'Only migrate the visits and reports up to this day, in the timezone of the site, eg "2024-12-31"');
         $this->addNoValueOption('skip-logs', null, 'Skip migration of logs');
         $this->addNoValueOption('skip-archives', null, 'Skip migration of archives');
-        $this->addRequiredValueOption('skip-plugin-data', null, 'Comma separated list of plugins whose data should not be migrated, eg "HeatmapSessionRecording,Funnels"');
+        $this->addRequiredValueOption('skip-plugin-data', null, 'Comma separated list of plugins whose data should not be migrated, eg "HeatmapSessionRecording,Funnels", or "all" for every plugin this option accepts and for custom alerts');
         $this->addNoValueOption('dry-run', null, 'Enable debug mode where it does not insert anything.');
         $this->addNoValueOption('disable-db-transactions', null, 'Disable the usage of MySQL database transactions');
     }

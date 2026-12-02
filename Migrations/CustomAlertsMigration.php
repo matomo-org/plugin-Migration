@@ -59,6 +59,10 @@ class CustomAlertsMigration extends BaseMigration
             [$request->sourceIdSite, $request->sourceIdSite, $request->sourceIdSite]
         );
 
+        // like PluginDataMigration, only counted where the metrics can belong to one site (Custom Reports 6.2.0+)
+        $metricTable = $this->pluginDataMigrator === null ? null : $this->pluginDataMigrator->getSharedTable('custom_metrics');
+        $metricCountsBefore = $metricTable !== null && $metricTable->getSharedSiteColumn() !== null
+            ? $this->pluginDataMigrator->getSharedRowCounts('custom_metrics') : null;
         $maxId = $targetDb->fetchRow('SELECT MAX(idalert) AS idalert FROM ' . $targetDb->prefixTable('alert'));
         $nextId = (int) $maxId['idalert'];
         $idMap = [];
@@ -138,7 +142,18 @@ class CustomAlertsMigration extends BaseMigration
                 $targetDb->getDb()->query('DROP TEMPORARY TABLE IF EXISTS ' . $targetDb->quoteIdentifier($historyLookup));
             }
         }
+
+        if ($metricCountsBefore !== null) {
+            $metricCounts = $this->pluginDataMigrator->getSharedRowCounts('custom_metrics');
+            foreach ($metricCounts as $key => $metricCount) {
+                $metricCounts[$key] = $metricCount - $metricCountsBefore[$key];
+            }
+            if (array_sum($metricCounts)) {
+                $this->logRowCounts('custom_metrics for custom alerts', $metricCounts);
+            }
+        }
     }
+
 
     /**
      * @param array<string, mixed> $row

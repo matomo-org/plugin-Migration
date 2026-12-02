@@ -11,9 +11,11 @@ namespace Piwik\Plugins\Migration\tests\System\Commands;
 
 use Piwik\Access;
 use Piwik\Common;
+use Piwik\Config;
 use Piwik\DataTable\Row;
 use Piwik\Db;
 use Piwik\Plugins\Migration\Migrations\SegmentsMigration;
+use Piwik\Plugins\Migration\PluginData\Definitions\CustomReports;
 use Piwik\Plugins\Migration\PluginData\PluginDataMigrator;
 use Piwik\Plugins\Migration\PluginData\PluginDefinitions;
 use Piwik\Plugins\Migration\tests\Fixtures\MigrationFixture;
@@ -109,8 +111,9 @@ class MigratePremiumPluginsTest extends ConsoleCommandTestCase
             $numReports = 5 + 2 + (PremiumPluginsFixture::isPluginActivated('Funnels') ? 1 : 0);
             $this->assertStringContainsString("Migrated $numReports rows of custom_reports, skipped 1 rows of all or several sites, as the site has another row with the same identity, eg name at", $output);
             $this->assertStringContainsString('Note: The custom reports of all websites', $output);
-            // the metrics the reports use
-            $this->assertEquals(['Download rate', 'Pages per visit'], array_column(Db::fetchAll('SELECT name FROM ' . self::TARGET_PREFIX . 'custom_metrics ORDER BY name'), 'name'));
+            // the metrics of the site, and those of all websites the reports use
+            $expectedMetrics = CustomReports::metricsBelongToSites() ? ['Download rate', 'Pages per visit', 'Unused site metric'] : ['Download rate', 'Pages per visit'];
+            $this->assertEquals($expectedMetrics, array_column(Db::fetchAll('SELECT name FROM ' . self::TARGET_PREFIX . 'custom_metrics ORDER BY name'), 'name'));
         }
         if (PremiumPluginsFixture::isPluginActivated('SearchEngineKeywordsPerformance')) {
             // the data of the properties of the site, but not the day the target imported already
@@ -158,12 +161,26 @@ class MigratePremiumPluginsTest extends ConsoleCommandTestCase
         }
         if (PremiumPluginsFixture::isPluginActivated('CustomReports')) {
             // the metric about the site the first migration copied is about the site it migrated to, the metric that
-            // isn't about a site is used
-            $this->assertEquals(
-                ['Download rate' => '{{site' . ($this->getMaxTargetIdSite() - 1) . '_goal_1_conversion}} / {{nb_visits}}',
-                    'Download rate (2)' => '{{site' . $this->getMaxTargetIdSite() . '_goal_1_conversion}} / {{nb_visits}}', 'Pages per visit' => '{{sum_actions}} / {{nb_visits}}'],
-                array_column(Db::fetchAll('SELECT name, formula FROM ' . self::TARGET_PREFIX . 'custom_metrics ORDER BY name'), 'formula', 'name')
-            );
+            // isn't about a site is used; each target site gets its own copy of the metrics of the site
+            $firstIdSite = $this->getMaxTargetIdSite() - 1;
+            $secondIdSite = $this->getMaxTargetIdSite();
+            if (CustomReports::metricsBelongToSites()) {
+                // the copy only needs a name that is free among the metrics of its site and of all websites
+                $expectedMetrics = [
+                    ['idsite' => (string) $firstIdSite, 'name' => 'Download rate', 'formula' => '{{site' . $firstIdSite . '_goal_1_conversion}} / {{nb_visits}}'],
+                    ['idsite' => (string) $secondIdSite, 'name' => 'Download rate', 'formula' => '{{site' . $secondIdSite . '_goal_1_conversion}} / {{nb_visits}}'],
+                    ['idsite' => '0', 'name' => 'Pages per visit', 'formula' => '{{sum_actions}} / {{nb_visits}}'],
+                    ['idsite' => (string) $firstIdSite, 'name' => 'Unused site metric', 'formula' => '{{nb_visits}} * 3'],
+                    ['idsite' => (string) $secondIdSite, 'name' => 'Unused site metric', 'formula' => '{{nb_visits}} * 3'],
+                ];
+                $this->assertEquals($expectedMetrics, Db::fetchAll('SELECT idsite, name, formula FROM ' . self::TARGET_PREFIX . 'custom_metrics ORDER BY name, idsite'));
+            } else {
+                $this->assertEquals(
+                    ['Download rate' => '{{site' . $firstIdSite . '_goal_1_conversion}} / {{nb_visits}}', 'Download rate (2)' => '{{site' . $secondIdSite . '_goal_1_conversion}} / {{nb_visits}}',
+                        'Pages per visit' => '{{sum_actions}} / {{nb_visits}}'],
+                    array_column(Db::fetchAll('SELECT name, formula FROM ' . self::TARGET_PREFIX . 'custom_metrics ORDER BY name'), 'formula', 'name')
+                );
+            }
         }
     }
 
@@ -808,6 +825,10 @@ class MigratePremiumPluginsTest extends ConsoleCommandTestCase
             $metric['formula'] = preg_replace_callback('/\{\{site(\d+)_([a-zA-Z0-9_]+)\}\}/', function ($matches) use ($idSite, $replaceGoalsAndDimensions) {
                 return '{{' . ($matches[1] == $idSite ? 'this site' : 'site ' . $matches[1]) . ' ' . $replaceGoalsAndDimensions($matches[2]) . '}}';
             }, $metric['formula']);
+            // since CustomReports 6.2.0 a metric belongs to a site, or with 0 to all sites
+            if (isset($metric['idsite']) && $metric['idsite'] == $idSite) {
+                $metric['idsite'] = 'this site';
+            }
             unset($metric['idcustommetric']);
             $metrics['custom_metric_' . $id] = $metric;
         }
@@ -838,7 +859,7 @@ class MigratePremiumPluginsTest extends ConsoleCommandTestCase
             return $report;
         }, $reports);
         $data['custom_metrics'] = array_values(array_filter($metrics, function ($metric) use ($data) {
-            return in_array('custom metric ' . $metric['name'] . ' ' . $metric['formula'], array_merge(...array_column($data['custom_reports'], 'metrics')), true);
+            return ($metric['idsite'] ?? null) === 'this site' || in_array('custom metric ' . $metric['name'] . ' ' . $metric['formula'], array_merge(...array_column($data['custom_reports'], 'metrics')), true);
         }));
 
         // the records of the reports of the site
@@ -1085,6 +1106,11 @@ class MigratePremiumPluginsTest extends ConsoleCommandTestCase
     {
         return [
             Access::class => new FakeAccess(),
+            // a key the fixture encrypts with would otherwise only be created in memory and be lost before the migration decrypts
+            Config::class => \Piwik\DI::decorate(function (Config $config) {
+                $config->SearchEngineKeywordsPerformance = ['encryption_key' => base64_encode('matomo-migration-test-key-000000')];
+                return $config;
+            }),
         ];
     }
 
