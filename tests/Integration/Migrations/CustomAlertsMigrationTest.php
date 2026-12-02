@@ -476,7 +476,7 @@ class CustomAlertsMigrationTest extends IntegrationTestCase
             'dry run detects different destination metric' => [5, 8, 'conflicting', true],
         ];
     }
-  
+
     public function test_logsTheMetricsOfAllWebsitesCopiedForAlerts(): void
     {
         $table = 'custom_metrics';
