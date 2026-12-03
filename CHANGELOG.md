@@ -1,5 +1,9 @@
 ## Changelog
 
+### 6.2.0
+- Add `--target-idsite` to import into an existing destination website, preserving its configuration and remapping conflicting goal and custom-dimension IDs throughout logs, reports and alerts. Copying archives into a compatible empty destination requires pausing tracking and archiving and passing `--target-site-is-offline`.
+- Add inclusive `--start-date` and `--end-date` limits, with guidance for rebuilding reports from retained raw data.
+
 ### 6.1.1 - 2026-12-01
 - Fixed migrating the data of Custom Reports 6.2.0 or later, whose custom metrics can belong to one website
 - Added `--skip-plugin-data=all` to skip the data of every plugin and custom alerts
