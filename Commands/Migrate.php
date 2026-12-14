@@ -133,7 +133,10 @@ class Migrate extends ConsoleCommand
                 $this->logMessage('Note: The reports were not copied and there are no source visits in the selected period to rebuild them. '
                     . 'Historical reports whose raw data was deleted cannot be merged into this destination.');
             } elseif ($firstDay < self::FIRST_FULL_REPORT_YEAR) {
-                $this->explainFirstReportYear();
+                if ($lastDay < self::FIRST_FULL_REPORT_YEAR) {
+                    $this->logMessage('Note: The reports were not copied. All migrated visits are in 1991.');
+                }
+                $this->explainFirstReportYear(false);
                 $firstDay = self::FIRST_FULL_REPORT_YEAR;
             }
             if ($firstDay !== null && $firstDay <= $lastDay) {
@@ -375,7 +378,7 @@ class Migrate extends ConsoleCommand
 
         foreach ([$request->startDate, $request->endDate, $earlierDay] as $day) {
             if ($day !== null && $day < self::FIRST_FULL_REPORT_YEAR) {
-                $this->explainFirstReportYear();
+                $this->explainFirstReportYear(true);
                 break;
             }
         }
@@ -463,10 +466,11 @@ class Migrate extends ConsoleCommand
         return null;
     }
 
-    private function explainFirstReportYear(): void
+    private function explainFirstReportYear(bool $hasCopiedReports): void
     {
         $this->logMessage('Note: Matomo can fail to invalidate 1991 reports because their annual parent starts before 1991-08-06. '
-            . 'Keep any copied reports for this year. Rebuild commands cover dates from 1992-01-01 onward.');
+            . ($hasCopiedReports ? 'Keep any copied reports for this year. ' : '')
+            . 'Rebuild commands cover dates from 1992-01-01 onward.');
     }
 
     private function explainRetentionLimit(bool $hasCopiedReports): void

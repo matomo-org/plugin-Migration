@@ -356,6 +356,8 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
         $this->assertSame(0, $result, $output);
         $this->assertSame(2, $this->getTargetSiteCounts($idSite)['visits']);
         $this->assertStringContainsString('Matomo can fail to invalidate 1991 reports', $output);
+        $this->assertStringContainsString('Keep any copied reports for this year.', $output);
+        $this->assertStringNotContainsString('The reports were not copied.', $output);
         $this->assertStringNotContainsString('--dates=1991-08-06', $output);
         $this->assertStringContainsString('core:invalidate-report-data --sites=' . $idSite . ' --dates=2013-01-23 --periods=week,month,year', $output);
     }
@@ -396,8 +398,37 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
                 Site::clearCache();
             }
             $this->assertStringContainsString('Matomo can fail to invalidate 1991 reports', $output);
+            $this->assertSame(1, substr_count($output, 'The reports were not copied.'));
+            $this->assertStringNotContainsString('Keep any copied reports', $output);
             $this->assertStringNotContainsString('core:invalidate-report-data', $output);
         }
+    }
+
+    public function test_skippedReportsOnlyRebuildVisitsFrom1992Onward(): void
+    {
+        FakeAccess::clearAccess(true);
+        $sourceId = MigrationFixture::createWebsite('1991-08-06 00:00:00', 0, 'Year boundary', false, 1, null, null, 'Asia/Tokyo');
+        $visit = Db::fetchRow('SELECT * FROM log_visit WHERE idsite = 1 LIMIT 1');
+        unset($visit['idvisit']);
+        $visit['idsite'] = $sourceId;
+        foreach (['1991-12-30', '1991-12-31'] as $day) {
+            $visit['visit_first_action_time'] = $day . ' 15:05:00';
+            $visit['visit_last_action_time'] = $day . ' 15:10:00';
+            Db::get()->insert('log_visit', $visit);
+        }
+
+        // Without the offline flag an empty target also skips reports.
+        $targetId = $this->createTargetSite('Destination', 'Asia/Tokyo');
+        $result = $this->runCommand([
+            '--source-idsite' => $sourceId, '--target-idsite' => $targetId,
+            '--start-date' => '1991-12-31', '--end-date' => '1992-01-01',
+        ]);
+        $output = $this->applicationTester->getDisplay();
+        $this->assertSame(0, $result, $output);
+        $this->assertSame(2, $this->getTargetSiteCounts($targetId)['visits']);
+        $this->assertSame(1, substr_count($output, 'The reports were not copied.'));
+        $this->assertStringNotContainsString('Keep any copied reports', $output);
+        $this->assertStringContainsString('--dates=1992-01-01,1992-01-01', $output);
     }
 
     /** @dataProvider getInvalidDateRanges */
