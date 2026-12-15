@@ -50,6 +50,22 @@ class PluginDataMigration extends BaseMigration
         return $errors;
     }
 
+    public function getWarnings(Request $request, TargetDb $targetDb): array
+    {
+        if (!$request->isExistingTargetSite || $request->skipArchives || $request->archivesNotCopiedReason !== null) {
+            return [];
+        }
+        if (!$this->migrator->hasReusableSiteConfiguration()) {
+            return [];
+        }
+
+        $warning = 'If a plugin configuration reused on the target differs from the source, reports will not be copied.';
+        if (!$this->withVisitData) {
+            $warning .= ' With --skip-logs, that conflict will stop the migration.';
+        }
+        return [$warning];
+    }
+
     public function migrate(Request $request, TargetDb $targetDb): void
     {
         $skippedTables = $this->migrator->getSkippedTablePlugins();

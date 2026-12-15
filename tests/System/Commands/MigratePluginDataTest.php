@@ -259,6 +259,109 @@ class MigratePluginDataTest extends ConsoleCommandTestCase
     }
 
 
+    public function test_existingSiteReusesPluginDefinitionsAndSegments(): void
+    {
+        $this->assertSame(0, $this->runCommand(), $this->applicationTester->getDisplay());
+        $idSite = (int) $this->fetchOne('SELECT MAX(idsite) FROM %ssite');
+        $snapshot = function () use ($idSite) {
+            $rows = [];
+            foreach (['mtest_heatmap', 'mtest_report', 'mtest_container', 'mtest_container_item'] as $table) {
+                $rows[$table] = $this->fetchAll('SELECT * FROM %s' . $table . ' WHERE idsite = ' . $idSite);
+            }
+            $rows['segments'] = $this->fetchAll('SELECT * FROM %ssegment WHERE enable_only_idsite = ' . $idSite . ' ORDER BY idsegment');
+            $rows['visits'] = $this->fetchAll('SELECT * FROM %slog_visit WHERE idsite = ' . $idSite . ' ORDER BY idvisit');
+            return $rows;
+        };
+        $before = $snapshot();
+        $this->assertSame(0, $this->runCommand(['--target-idsite' => $idSite, '--skip-logs' => true, '--skip-archives' => true]), $this->applicationTester->getDisplay());
+        $this->assertSame($before, $snapshot(), 'Reusing an existing site must not duplicate plugin configurations or segments.');
+        $this->assertStringContainsString('Migrated 0 rows of mtest_heatmap, 2 rows the existing site had already', $this->applicationTester->getDisplay());
+    }
+
+    /** @return array{int, int} target site and report IDs */
+    private function createTargetWithConflictingReport(): array
+    {
+        $targetDb = self::$fixture->targetDb;
+        $site = Db::fetchRow('SELECT * FROM site WHERE idsite = 1');
+        unset($site['idsite']);
+        $site['name'] = 'Configured but empty destination';
+        $site['ts_created'] = '2020-01-01 00:00:00';
+        $idSite = $targetDb->insert('site', $site);
+        $report = Db::fetchRow("SELECT * FROM mtest_report WHERE idsite = 1 AND name = 'Report without segment'");
+        $this->assertNotSame('[]', $report['metrics']);
+        unset($report['idreport']);
+        $report['idsite'] = $idSite;
+        $report['metrics'] = '[]';
+        $idReport = $targetDb->insert('mtest_report', $report);
+        return [(int) $idSite, (int) $idReport];
+    }
+
+    /** @dataProvider getPluginArchiveWarningOptions */
+    public function test_warnsBeforeConfirmationWhenPluginSettingsCouldPreventCopyingReports(array $options, bool $expectWarning): void
+    {
+        [$idSite] = $this->createTargetWithConflictingReport();
+        $before = $this->getTargetRowCounts();
+        $this->applicationTester->setInputs(['no']);
+        $this->assertSame(0, $this->runCommand($options + ['--target-idsite' => $idSite], true), $this->applicationTester->getDisplay());
+        $output = preg_replace('/\s+/', ' ', $this->applicationTester->getDisplay());
+        $parts = explode('Are you sure you want to migrate', $output, 2);
+        $this->assertCount(2, $parts, $output);
+        $this->assertSame($expectWarning, str_contains($parts[0], 'If a plugin configuration reused on the target differs from the source, reports will not be copied.'), $parts[0]);
+        $this->assertSame($expectWarning && !empty($options['--skip-logs']), str_contains($parts[0], 'With --skip-logs, that conflict will stop the migration.'), $parts[0]);
+        $this->assertStringNotContainsString('Processing SiteMigration', $output);
+        $this->assertSame($before, $this->getTargetRowCounts());
+        $this->assertSame('2020-01-01 00:00:00', $this->fetchOne('SELECT ts_created FROM %ssite WHERE idsite = ' . $idSite));
+    }
+
+    public static function getPluginArchiveWarningOptions(): array
+    {
+        return [
+            'copying reports to an offline target' => [['--target-site-is-offline' => true], true],
+            'archives without raw data' => [['--target-site-is-offline' => true, '--skip-logs' => true], true],
+            'archives explicitly skipped' => [['--target-site-is-offline' => true, '--skip-archives' => true], false],
+            'plugin data excluded' => [['--target-site-is-offline' => true, '--skip-plugin-data' => 'all'], false],
+            'target not declared offline' => [[], false],
+        ];
+    }
+
+    /** @dataProvider getConflictingReportImports */
+    public function test_existingReportWithDifferentSettingsDoesNotReceiveSourceArchives(bool $skipLogs, bool $dryRun, bool $noVisits = false): void
+    {
+        $targetDb = self::$fixture->targetDb;
+        [$idSite, $idReport] = $this->createTargetWithConflictingReport();
+        $targetDb->createArchiveTableIfNeeded('archive_numeric_2013_01');
+        $before = $this->getTargetRowCounts();
+        // Move rather than delete rows so the shared fixture can be restored in finally.
+        if ($noVisits) {
+            Db::query('UPDATE log_visit SET idsite = 99999 WHERE idsite = 1');
+        }
+        try {
+            $result = $this->runCommand(['--target-idsite' => $idSite, '--target-site-is-offline' => true, '--skip-logs' => $skipLogs, '--dry-run' => $dryRun]);
+        } finally {
+            if ($noVisits) {
+                Db::query('UPDATE log_visit SET idsite = 1 WHERE idsite = 99999');
+            }
+        }
+        $output = preg_replace('/\s+/', ' ', $this->applicationTester->getDisplay());
+        $this->assertSame($skipLogs ? 1 : 0, $result, $output);
+        $this->assertStringContainsString('existingpremiumconfigurationdiffers', preg_replace('/\s+/', '', $output));
+        $this->assertSame('[]', $targetDb->fetchOne('SELECT metrics FROM ' . $targetDb->quoteTable('mtest_report') . ' WHERE idreport = ?', [$idReport]));
+        $this->assertEquals(0, $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('archive_numeric_2013_01') . ' WHERE idsite = ?', [$idSite]));
+        $expectedCreated = $skipLogs || $dryRun || $noVisits ? '2020-01-01 00:00:00' : Db::fetchOne('SELECT MIN(visit_first_action_time) FROM log_visit WHERE idsite = 1');
+        $this->assertSame($expectedCreated, $targetDb->fetchOne('SELECT ts_created FROM ' . $targetDb->quoteTable('site') . ' WHERE idsite = ?', [$idSite]), 'Rejected archives must not backdate the destination beyond the visits actually imported.');
+        if ($skipLogs || $dryRun) {
+            $this->assertSame($before, $this->getTargetRowCounts());
+        } else {
+            $this->assertEquals($noVisits ? 0 : 2, $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('log_visit') . ' WHERE idsite = ?', [$idSite]));
+            $this->assertStringContainsString($noVisits ? 'no source visits in the selected period' : 'core:invalidate-report-data --sites=' . $idSite, $output);
+        }
+    }
+
+    public static function getConflictingReportImports(): array
+    {
+        return ['raw data' => [false, false], 'archives only' => [true, false], 'raw dry run' => [false, true], 'archives-only dry run' => [true, true], 'purged raw data' => [false, false, true]];
+    }
+
     private function assertTargetHasSameDataAsSource(int $targetIdSite): void
     {
         $source = $this->getSemanticData(self::SOURCE_PREFIX, 1);
@@ -503,7 +606,7 @@ class MigratePluginDataTest extends ConsoleCommandTestCase
     /**
      * @param array<string, mixed> $options
      */
-    private function runCommand(array $options = []): int
+    private function runCommand(array $options = [], bool $interactive = false): int
     {
         $config = Db::getDatabaseConfig();
         return $this->applicationTester->run(array_merge([
@@ -515,8 +618,8 @@ class MigratePluginDataTest extends ConsoleCommandTestCase
             '--target-db-name' => $config['dbname'],
             '--target-db-port' => $config['port'] ?? '3306',
             '--target-db-prefix' => self::TARGET_PREFIX,
-            '--no-interaction' => true,
-        ], $options));
+            '--no-interaction' => !$interactive,
+        ], $options), ['interactive' => $interactive]);
     }
 
     public static function provideContainerConfigBeforeClass()
