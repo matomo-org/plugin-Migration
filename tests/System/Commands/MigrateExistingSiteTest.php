@@ -909,6 +909,23 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
         $this->assertSame(0, $this->getTargetSiteCounts($idSite)['visits']);
     }
 
+    public function test_dryRunWarnsAboutOverlappingVisitsOnlyWhenCopyingLogs(): void
+    {
+        $idSite = $this->createTargetSiteWithVisit();
+        $currency = Db::fetchOne('SELECT currency FROM site WHERE idsite = 1');
+        self::$fixture->targetDb->update('site', ['currency' => $currency === 'EUR' ? 'USD' : 'EUR'], ['idsite' => $idSite]);
+        $options = ['--target-idsite' => $idSite, '--dry-run' => true, '--skip-archives' => true];
+
+        foreach ([false, true] as $skipLogs) {
+            $result = $this->runCommand($options + ['--skip-logs' => $skipLogs]);
+            $output = $this->applicationTester->getDisplay();
+            $this->assertSame(0, $result, $output);
+            $this->assertSame(!$skipLogs, str_contains($output, 'will be in the target site twice'), $output);
+            $this->assertStringContainsString('other ecommerce settings', $output);
+            $this->assertSame(1, $this->getTargetSiteCounts($idSite)['visits']);
+        }
+    }
+
     public function test_archivesOnlyIntoPopulatedSiteFailsBeforeCopying(): void
     {
         $idSite = $this->createTargetSiteWithVisit();
@@ -920,6 +937,7 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
         $this->assertCount(2, $parts, $output);
         $this->assertStringContainsString('the target site has data already', $parts[0]);
         $this->assertStringContainsString('With --skip-logs, this conflict will stop the migration.', $parts[0]);
+        $this->assertStringNotContainsString('will be in the target site twice', $parts[0]);
         $this->assertStringContainsString('Archived reports cannot be copied', $parts[1]);
         $this->assertSame($before, $this->getTargetSiteCounts($idSite));
     }
@@ -929,6 +947,7 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
         $idSite = $this->createTargetSiteWithVisit();
         $result = $this->runCommand(['--target-idsite' => $idSite, '--skip-logs' => true, '--skip-archives' => true]);
         $this->assertSame(0, $result, $this->applicationTester->getDisplay());
+        $this->assertStringNotContainsString('will be in the target site twice', $this->applicationTester->getDisplay());
         $this->assertSame(1, $this->getTargetSiteCounts($idSite)['visits']);
     }
 

@@ -279,6 +279,10 @@ class Migrate extends ConsoleCommand
             );
         }
 
+        if ($request->skipLogs) {
+            return $warnings;
+        }
+
         // visits that were tracked into both Matomo, eg while switching the tracking code, would be in the target site twice
         [$start, $end] = $request->getUtcDateTimeRange();
         $source = Db::fetchRow(
