@@ -247,4 +247,106 @@ class TargetDbTest extends IntegrationTestCase
         $this->targetDb->delete('site_url', ['idsite' => 3]);
         $this->assertSame(3, (int) $this->targetDb->fetchOne("SELECT COUNT(*) FROM `$table`"));
     }
+
+    public function test_setTransactionMode_rejectsAnUnknownMode(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Unknown transaction mode "batches", expected one of: single, batch, none');
+        $this->targetDb->setTransactionMode('batches');
+    }
+
+    public function test_beginBatch_startsAndCommitsATransactionOnlyInBatchMode(): void
+    {
+        $connection = $this->targetDb->getDb()->getConnection();
+
+        foreach ([TargetDb::TRANSACTION_MODE_SINGLE, TargetDb::TRANSACTION_MODE_NONE] as $mode) {
+            $this->targetDb->setTransactionMode($mode);
+            $this->targetDb->beginBatch();
+            $this->assertFalse($connection->inTransaction(), $mode);
+            $this->targetDb->commitBatch();
+        }
+
+        $this->targetDb->setTransactionMode(TargetDb::TRANSACTION_MODE_BATCH);
+        $this->targetDb->beginBatch();
+        $this->assertTrue($connection->inTransaction());
+        $this->targetDb->insert('log_action', ['name' => 'committed', 'hash' => crc32('committed'), 'type' => 1]);
+        $this->targetDb->commitBatch();
+        $this->assertFalse($connection->inTransaction());
+
+        $this->targetDb->beginBatch();
+        $this->targetDb->insert('log_action', ['name' => 'rolled back', 'hash' => crc32('rolled back'), 'type' => 1]);
+        $this->targetDb->rollBackBatch();
+        $this->assertFalse($connection->inTransaction());
+
+        $this->assertEquals(['committed'], $this->targetDb->fetchCol('SELECT name FROM ' . $this->targetDb->quoteTable('log_action')));
+    }
+
+    public function test_beginTransaction_isOnlyUsedInSingleMode(): void
+    {
+        $connection = $this->targetDb->getDb()->getConnection();
+
+        $this->targetDb->setTransactionMode(TargetDb::TRANSACTION_MODE_BATCH);
+        $this->targetDb->beginTransaction();
+        $this->assertFalse($connection->inTransaction());
+
+        $this->targetDb->setTransactionMode(TargetDb::TRANSACTION_MODE_SINGLE);
+        $this->targetDb->beginTransaction();
+        $this->assertTrue($connection->inTransaction());
+        $this->targetDb->rollBack();
+        $this->assertFalse($connection->inTransaction());
+    }
+
+    public function test_chunkRowsForInsert_splitsByRowsBytesAndColumns(): void
+    {
+        $rows = [['a' => 1, 'b' => 'x'], ['a' => 2, 'b' => 'y'], ['a' => 3, 'b' => 'z']];
+        $this->assertSame([[$rows[0], $rows[1]], [$rows[2]]], TargetDb::chunkRowsForInsert($rows, 2));
+
+        $rows = [['a' => str_repeat('x', 6)], ['a' => str_repeat('y', 6)], ['a' => 'z']];
+        $this->assertSame([[$rows[0]], [$rows[1], $rows[2]]], TargetDb::chunkRowsForInsert($rows, 500, 10));
+
+        // a row above the byte limit is inserted on its own
+        $rows = [['a' => str_repeat('x', 20)], ['a' => 'y']];
+        $this->assertSame([[$rows[0]], [$rows[1]]], TargetDb::chunkRowsForInsert($rows, 500, 10));
+
+        $rows = [['a' => 1, 'b' => 2], ['b' => 2, 'a' => 1], ['b' => 3, 'a' => 4]];
+        $this->assertSame([[$rows[0]], [$rows[1], $rows[2]]], TargetDb::chunkRowsForInsert($rows));
+
+        $this->assertSame([], TargetDb::chunkRowsForInsert([]));
+    }
+
+    public function test_insertRows_insertsEveryRow(): void
+    {
+        $rows = [];
+        for ($i = 0; $i < 1200; $i++) {
+            $rows[] = ['name' => 'action ' . $i, 'hash' => crc32('action ' . $i), 'type' => 1];
+        }
+        $rows[] = ['name' => null, 'hash' => 0, 'type' => 2];
+
+        $this->targetDb->insertRows('log_action', $rows);
+
+        $inserted = $this->targetDb->fetchAll('SELECT name, hash, type FROM ' . $this->targetDb->quoteTable('log_action') . ' ORDER BY idaction');
+        $this->assertEquals($rows, $inserted);
+    }
+
+    public function test_insertMany_rejectsRowsWithOtherColumns(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->targetDb->insertMany('log_action', [['name' => 'a', 'hash' => 1, 'type' => 1], ['hash' => 2, 'name' => 'b', 'type' => 1]]);
+    }
+
+    public function test_updateColumnById_setsTheValueOfEachRow(): void
+    {
+        $ids = [];
+        foreach (['a', 'b', 'c'] as $name) {
+            $ids[$name] = $this->targetDb->insert('log_action', ['name' => $name, 'hash' => crc32($name), 'type' => 1]);
+        }
+
+        $this->targetDb->updateColumnById('log_action', 'idaction', 'type', [$ids['a'] => 4, $ids['c'] => 6]);
+        $this->targetDb->updateColumnById('log_action', 'idaction', 'type', []);
+
+        $this->assertEquals(
+            [['name' => 'a', 'type' => 4], ['name' => 'b', 'type' => 1], ['name' => 'c', 'type' => 6]],
+            $this->targetDb->fetchAll('SELECT name, type FROM ' . $this->targetDb->quoteTable('log_action') . ' ORDER BY idaction')
+        );
+    }
 }

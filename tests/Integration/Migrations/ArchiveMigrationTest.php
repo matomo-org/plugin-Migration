@@ -181,6 +181,48 @@ class ArchiveMigrationTest extends IntegrationTestCase
         ];
     }
 
+    public function test_copiesEveryRecordOfTablesLargerThanOnePage(): void
+    {
+        ArchiveTableCreator::clear();
+        $sourceTable = ArchiveTableCreator::getNumericTable(Date::factory('2098-12-01'), true);
+        $rows = [];
+        // archives of the site with more records than one page, around an archive of another site; names whose
+        // case-insensitive order differs from their binary order
+        foreach ([[1, 10, 1500], [3, 11, 10], [1, 12, 600]] as [$idSite, $idArchive, $numRecords]) {
+            for ($i = 0; $i < $numRecords; $i++) {
+                $rows[] = $this->archiveRow($idSite, $idArchive, sprintf('%s_%04d', $i % 2 ? 'a' : 'B', $i), $i);
+            }
+        }
+        foreach (array_chunk($rows, 500) as $chunk) {
+            $values = [];
+            $bind = [];
+            foreach ($chunk as $row) {
+                $values[] = '(' . implode(',', array_fill(0, count($row), '?')) . ')';
+                array_push($bind, ...array_values($row));
+            }
+            Db::query('INSERT INTO ' . $this->quote($sourceTable) . ' (' . implode(',', array_keys($chunk[0])) . ') VALUES ' . implode(',', $values), $bind);
+        }
+        $targetDb = $this->createTarget('tgt_');
+        $targetDb->setTransactionMode(TargetDb::TRANSACTION_MODE_BATCH);
+        ArchiveTableCreator::clear();
+
+        $request = new Request();
+        $request->sourceIdSite = 1;
+        $request->targetIdSite = 2;
+        $migration = new ArchiveMigration();
+        $migration->prepare($request, $targetDb);
+        (new Migrations())->migrate([$migration], $request, $targetDb);
+
+        $copied = $targetDb->fetchAll('SELECT idarchive, name, value FROM ' . $targetDb->quoteTable('archive_numeric_2098_12') . ' WHERE idsite = 2 ORDER BY value, BINARY name');
+        $this->assertCount(2100, $copied);
+        $this->assertSame('0', (string) $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('archive_numeric_2098_12') . ' WHERE idsite <> 2'));
+        // the two source archives are copied to two archives
+        $this->assertCount(2, array_unique(array_column($copied, 'idarchive')));
+        $expected = Db::fetchAll('SELECT name, value FROM ' . $this->quote($sourceTable) . ' WHERE idsite = 1 ORDER BY value, BINARY name');
+        $this->assertEquals($expected, array_map(fn ($row) => ['name' => $row['name'], 'value' => $row['value']], $copied));
+        $this->assertFalse($targetDb->getDb()->getConnection()->inTransaction());
+    }
+
     private function createSourceArchive(): string
     {
         ArchiveTableCreator::clear();
