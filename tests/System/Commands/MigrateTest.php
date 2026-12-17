@@ -325,7 +325,8 @@ Processed ArchiveMigration at 2019-01-10 02:48:01
 
         $idSite = (int) $targetDb->fetchOne('SELECT MAX(idsite) FROM ' . $targetDb->quoteTable('site'));
         $this->assertGreaterThan(1, $idSite);
-        $tables = ['log_visit', 'log_link_visit_action', 'log_conversion', 'log_conversion_item', 'archive_numeric_2013_01', 'archive_blob_2013_01'];
+        // archives are only copied by the first run of this class, see ArchiveMigrationTest for the batch mode
+        $tables = ['log_visit', 'log_link_visit_action', 'log_conversion', 'log_conversion_item'];
         if (version_compare(Version::VERSION, '6.0.0-b6', '>=')) {
             $tables[] = 'log_page_view_time';
         }
