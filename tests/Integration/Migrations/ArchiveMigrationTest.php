@@ -181,16 +181,24 @@ class ArchiveMigrationTest extends IntegrationTestCase
         ];
     }
 
-    public function test_copiesEveryRecordOfTablesLargerThanOnePage(): void
+    /**
+     * @dataProvider getArchiveTypes
+     */
+    public function test_copiesEveryRecordOfTablesLargerThanOnePage(string $type): void
     {
         ArchiveTableCreator::clear();
-        $sourceTable = ArchiveTableCreator::getNumericTable(Date::factory('2098-12-01'), true);
+        $date = Date::factory('2098-12-01');
+        $sourceTable = $type === 'archive_blob' ? ArchiveTableCreator::getBlobTable($date, true) : ArchiveTableCreator::getNumericTable($date, true);
+        $layout = [[1, 10, 1500], [3, 11, 10], [1, 12, 600]];
+        // more archives of the site than one page of numeric archives, between archives of another site
+        for ($idArchive = 13; $idArchive < 263; $idArchive++) {
+            $layout[] = [$idArchive % 2 ? 1 : 3, $idArchive, 2];
+        }
         $rows = [];
-        // archives of the site with more records than one page, around an archive of another site; names whose
-        // case-insensitive order differs from their binary order
-        foreach ([[1, 10, 1500], [3, 11, 10], [1, 12, 600]] as [$idSite, $idArchive, $numRecords]) {
+        // names whose case-insensitive order differs from their binary order
+        foreach ($layout as [$idSite, $idArchive, $numRecords]) {
             for ($i = 0; $i < $numRecords; $i++) {
-                $rows[] = $this->archiveRow($idSite, $idArchive, sprintf('%s_%04d', $i % 2 ? 'a' : 'B', $i), $i);
+                $rows[] = $this->archiveRow($idSite, $idArchive, sprintf('%s_%04d', $i % 2 ? 'a' : 'B', $i), $idArchive * 10000 + $i);
             }
         }
         foreach (array_chunk($rows, 500) as $chunk) {
@@ -213,14 +221,52 @@ class ArchiveMigrationTest extends IntegrationTestCase
         $migration->prepare($request, $targetDb);
         (new Migrations())->migrate([$migration], $request, $targetDb);
 
-        $copied = $targetDb->fetchAll('SELECT idarchive, name, value FROM ' . $targetDb->quoteTable('archive_numeric_2098_12') . ' WHERE idsite = 2 ORDER BY value, BINARY name');
-        $this->assertCount(2100, $copied);
-        $this->assertSame('0', (string) $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('archive_numeric_2098_12') . ' WHERE idsite <> 2'));
-        // the two source archives are copied to two archives
-        $this->assertCount(2, array_unique(array_column($copied, 'idarchive')));
-        $expected = Db::fetchAll('SELECT name, value FROM ' . $this->quote($sourceTable) . ' WHERE idsite = 1 ORDER BY value, BINARY name');
-        $this->assertEquals($expected, array_map(fn ($row) => ['name' => $row['name'], 'value' => $row['value']], $copied));
+        $targetTable = $targetDb->quoteTable($type . '_2098_12');
+        $copied = $targetDb->fetchAll('SELECT idarchive, name, CAST(value AS CHAR) AS value FROM ' . $targetTable . ' WHERE idsite = 2 ORDER BY CAST(value AS UNSIGNED)');
+        $this->assertCount(2350, $copied);
+        $this->assertSame('0', (string) $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetTable . ' WHERE idsite <> 2'));
+        // each source archive is copied to its own archive
+        $this->assertCount(127, array_unique(array_column($copied, 'idarchive')));
+        $expected = Db::fetchAll('SELECT name, CAST(value AS CHAR) AS value FROM ' . $this->quote($sourceTable) . ' WHERE idsite = 1 ORDER BY CAST(value AS UNSIGNED)');
+        $this->assertSame($expected, array_map(fn ($row) => ['name' => $row['name'], 'value' => $row['value']], $copied));
         $this->assertFalse($targetDb->getDb()->getConnection()->inTransaction());
+    }
+
+    public static function getArchiveTypes(): array
+    {
+        return ['numeric' => ['archive_numeric'], 'blob' => ['archive_blob']];
+    }
+
+    /**
+     * @dataProvider getTableEngines
+     */
+    public function test_insertArchives_skipsOnlyTheRecordsTheTargetHasAlready(string $engine): void
+    {
+        $targetDb = $this->createTarget('tgt_');
+        $targetDb->createArchiveTableIfNeeded('archive_numeric_2098_12');
+        $targetDb->getDb()->query('ALTER TABLE ' . $targetDb->quoteTable('archive_numeric_2098_12') . ' ENGINE=' . $engine);
+        $targetDb->insert('archive_numeric_2098_12', $this->archiveRow(2, 50, 'nb_visits', 1));
+        // a duplicate between new records, so that a multi-row insert fails in between
+        $archives = [$this->archiveRow(2, 49, 'nb_visits', 2), $this->archiveRow(2, 50, 'nb_visits', 3), $this->archiveRow(2, 51, 'nb_visits', 4)];
+        $messages = [];
+        $migration = new ArchiveMigration();
+        $migration->onLog(function ($message) use (&$messages) {
+            $messages[] = $message;
+        });
+
+        $insertArchives = new \ReflectionMethod(ArchiveMigration::class, 'insertArchives');
+        $this->assertSame(2, $insertArchives->invoke($migration, $targetDb, 'archive_numeric_2098_12', $archives));
+
+        $this->assertEquals(
+            [['idarchive' => 49, 'value' => 2], ['idarchive' => 50, 'value' => 1], ['idarchive' => 51, 'value' => 4]],
+            $targetDb->fetchAll('SELECT idarchive, value FROM ' . $targetDb->quoteTable('archive_numeric_2098_12') . ' ORDER BY idarchive')
+        );
+        $this->assertSame(['Duplicate entry in archive_numeric_2098_12 table for archiveID: 50 and name: nb_visits'], $messages);
+    }
+
+    public static function getTableEngines(): array
+    {
+        return ['InnoDB' => ['InnoDB'], 'MyISAM' => ['MyISAM']];
     }
 
     private function createSourceArchive(): string

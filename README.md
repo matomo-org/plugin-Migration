@@ -47,6 +47,7 @@ Optional parameters are:
  --dry-run                                          Enable debug mode where it does not insert anything.
  --skip-plugin-data=FormAnalytics,Funnels          Skip the data of the listed plugins, or "all" for every plugin and custom alerts
  --transaction-mode=single                          How copied rows are committed: single, batch or none (default: "single")
+ --disable-db-transactions                          Deprecated, use --transaction-mode=none
 ```
 
 Both Matomo instances may be on different servers with proper firewall rules that restrict database access on target instance.
@@ -83,12 +84,14 @@ the incomplete newly created destination website.
 `--transaction-mode` sets how the copied rows are committed:
 
 - `single` (default): the whole migration runs in one transaction, and a failure rolls back everything copied.
-- `batch`: the raw data, archives and plugin raw data are committed in batches of up to 10,000 visits or 1,000 rows.
+- `batch`: the raw data, archives and plugin raw data are committed in batches of up to 10,000 visits, 100 numeric
+  archives or 1,000 rows.
   Use it for a website with millions of visits, whose single transaction could run for hours and slow other
   databases on the same MySQL server, as it holds back the cleanup of old row versions. A failure rolls back only the
   current batch.
-- `none`: every row is committed on its own. This is much slower on servers with a high commit latency, such as
-  Amazon Aurora.
+- `none`: no transactions are used, so every statement is committed on its own. Visits, their actions and the rows of
+  plugins still take one statement each, so this is much slower on servers with a high commit latency, such as Amazon
+  Aurora. `--disable-db-transactions` is a deprecated alias of this mode.
 
 ### Migrating into an existing website
 

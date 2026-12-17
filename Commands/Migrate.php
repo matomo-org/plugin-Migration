@@ -52,6 +52,7 @@ class Migrate extends ConsoleCommand
             'How copied rows are committed: "single" uses one MySQL transaction for the whole migration, "batch" commits in batches (for large websites), "none" uses no transactions',
             TargetDb::TRANSACTION_MODE_SINGLE
         );
+        $this->addNoValueOption('disable-db-transactions', null, 'Deprecated, use --transaction-mode=none');
     }
 
     protected function doExecute(): int
@@ -63,6 +64,13 @@ class Migrate extends ConsoleCommand
         $transactionMode = (string) $input->getOption('transaction-mode');
         if (!in_array($transactionMode, TargetDb::TRANSACTION_MODES, true)) {
             throw new \Exception(sprintf('Invalid --transaction-mode "%s", expected one of: %s', $transactionMode, implode(', ', TargetDb::TRANSACTION_MODES)));
+        }
+        if ($input->getOption('disable-db-transactions')) {
+            if ($input->hasParameterOption('--transaction-mode') && $transactionMode !== TargetDb::TRANSACTION_MODE_NONE) {
+                throw new \Exception(sprintf('--disable-db-transactions cannot be combined with --transaction-mode=%s', $transactionMode));
+            }
+            $output->writeln('<comment>--disable-db-transactions is deprecated, use --transaction-mode=none instead.</comment>');
+            $transactionMode = TargetDb::TRANSACTION_MODE_NONE;
         }
 
         $this->checkSiteExists($idSite);

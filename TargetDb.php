@@ -49,6 +49,9 @@ class TargetDb
 
     private $isBatchOpen = false;
 
+    /** @var array<string, bool> by unprefixed table name */
+    private $isTransactionalTable = [];
+
     public function __construct($config)
     {
         foreach (Db::getDatabaseConfig() as $key => $val) {
@@ -321,6 +324,22 @@ class TargetDb
         $id = $this->db->lastInsertId();
 
         return (int) $id;
+    }
+
+    /**
+     * Whether a failed statement on this table leaves it unchanged. A multi-row INSERT into a MyISAM table that fails on
+     * a duplicate key keeps the rows before the duplicate, so a caller can only retry its rows one by one on InnoDB.
+     */
+    public function isTransactionalTable(string $table): bool
+    {
+        if (!isset($this->isTransactionalTable[$table])) {
+            $engine = $this->db->fetchOne(
+                'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+                [$this->prefixTable($table)]
+            );
+            $this->isTransactionalTable[$table] = strcasecmp((string) $engine, 'InnoDB') === 0;
+        }
+        return $this->isTransactionalTable[$table];
     }
 
     /**

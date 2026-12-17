@@ -316,12 +316,19 @@ Processed ArchiveMigration at 2019-01-10 02:48:01
     /**
      * @dataProvider getTransactionModes
      */
-    public function test_runMigration_copiesTheSameDataInEachTransactionMode(string $mode)
+    public function test_runMigration_copiesTheSameDataInEachTransactionMode(array $options, bool $isDeprecated)
     {
         $targetDb = self::$fixture->targetDb;
 
-        $result = $this->runCommand(['--transaction-mode' => $mode]);
-        $this->assertEquals('0', $result, $this->applicationTester->getDisplay());
+        $result = $this->runCommand($options);
+        $output = $this->applicationTester->getDisplay();
+        $this->assertEquals('0', $result, $output);
+        $deprecation = '--disable-db-transactions is deprecated, use --transaction-mode=none instead.';
+        if ($isDeprecated) {
+            $this->assertStringContainsString($deprecation, $output);
+        } else {
+            $this->assertStringNotContainsString($deprecation, $output);
+        }
 
         $idSite = (int) $targetDb->fetchOne('SELECT MAX(idsite) FROM ' . $targetDb->quoteTable('site'));
         $this->assertGreaterThan(1, $idSite);
@@ -340,7 +347,24 @@ Processed ArchiveMigration at 2019-01-10 02:48:01
 
     public static function getTransactionModes(): array
     {
-        return [['batch'], ['none']];
+        return [
+            'batch' => [['--transaction-mode' => 'batch'], false],
+            'none' => [['--transaction-mode' => 'none'], false],
+            'deprecated alias of none' => [['--disable-db-transactions' => true], true],
+            'deprecated alias with none' => [['--disable-db-transactions' => true, '--transaction-mode' => 'none'], true],
+        ];
+    }
+
+    public function test_runMigration_rejectsTheDeprecatedFlagWithAnotherTransactionMode()
+    {
+        $targetDb = self::$fixture->targetDb;
+        $numSites = $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('site'));
+
+        $result = $this->runCommand(['--disable-db-transactions' => true, '--transaction-mode' => 'single']);
+
+        $this->assertNotEquals('0', $result);
+        $this->assertStringContainsString('--disable-db-transactions cannot be combined with --transaction-mode=single', $this->applicationTester->getDisplay());
+        $this->assertEquals($numSites, $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('site')));
     }
 
     public function test_runMigration_rejectsAnUnknownTransactionMode()

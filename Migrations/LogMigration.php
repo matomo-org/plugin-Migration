@@ -271,8 +271,9 @@ class LogMigration extends BaseMigration
     }
 
     /**
-     * Inserts conversions with multi-row inserts. An order already on the existing target site makes its statement
-     * fail without inserting any of its rows, so those rows are then inserted one by one, skipping such orders.
+     * Inserts conversions with multi-row inserts into an InnoDB table, one by one otherwise. An order already on the
+     * existing target site makes a multi-row statement fail without inserting any of its rows, so those rows are then
+     * inserted one by one, skipping such orders.
      *
      * @param array<array<string, mixed>> $rows
      * @param array<int|string, int|string> $sourceIdVisitByTargetId
@@ -281,13 +282,17 @@ class LogMigration extends BaseMigration
     private function insertConversions(TargetDb $targetDb, array $rows, array $sourceIdVisitByTargetId): array
     {
         $skippedOrders = array();
-        foreach (TargetDb::chunkRowsForInsert($rows) as $chunk) {
-            try {
-                $targetDb->insertMany('log_conversion', $chunk);
-                continue;
-            } catch (\Exception $e) {
-                if (!$this->isDuplicateEntryError($e)) {
-                    throw $e;
+        // a failed multi-row insert into a non-transactional table keeps some rows, so the duplicates could not be retried
+        $chunks = $targetDb->isTransactionalTable('log_conversion') ? TargetDb::chunkRowsForInsert($rows) : array_chunk($rows, 1);
+        foreach ($chunks as $chunk) {
+            if (count($chunk) > 1) {
+                try {
+                    $targetDb->insertMany('log_conversion', $chunk);
+                    continue;
+                } catch (\Exception $e) {
+                    if (!$this->isDuplicateEntryError($e)) {
+                        throw $e;
+                    }
                 }
             }
             foreach ($chunk as $row) {

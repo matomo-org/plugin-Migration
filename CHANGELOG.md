@@ -7,7 +7,7 @@
 - Copy raw data and archives with fewer statements: actions are looked up in batches, rows whose IDs aren't needed are inserted with multi-row inserts, and the last action of the copied visits is set in batches
 - Read the archives of the source page by page along the primary key instead of with an offset, so copying a large archive table no longer slows down with every page
 - Add `--transaction-mode=single|batch|none`; `batch` commits the copied raw data, archives and plugin log data in batches instead of in one transaction for the whole migration
-- Remove `--disable-db-transactions`, use `--transaction-mode=none` instead
+- Deprecate `--disable-db-transactions`, which now selects `--transaction-mode=none`
 
 ### 6.1.1 - 2026-12-01
 - Fixed migrating the data of Custom Reports 6.2.0 or later, whose custom metrics can belong to one website

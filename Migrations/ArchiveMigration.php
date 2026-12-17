@@ -19,6 +19,8 @@ class ArchiveMigration extends BaseMigration
 {
     private const ROWS_PER_PAGE = 1000;
 
+    private const ARCHIVES_PER_PAGE = 100;
+
     private $idArchiveMap = array();
 
     /**
@@ -122,7 +124,10 @@ class ArchiveMigration extends BaseMigration
                 $dateBind[] = $request->startDate ?? '1991-08-06';
                 $dateBind[] = $request->endDate ?? '2999-12-31';
             }
-            foreach ($this->fetchArchivePages(Common::prefixTable($archiveTable), (int) $request->sourceIdSite, $dateCondition, $dateBind) as $archives) {
+            $pages = strpos($archiveTable, 'archive_numeric_') === 0
+                ? $this->fetchNumericArchivePages(Common::prefixTable($archiveTable), (int) $request->sourceIdSite, $dateCondition, $dateBind)
+                : $this->fetchBlobArchivePages(Common::prefixTable($archiveTable), (int) $request->sourceIdSite, $dateCondition, $dateBind);
+            foreach ($pages as $archives) {
                 // a duplicate entry caught below rolls back only its own statement, not the batch
                 $targetDb->beginBatch();
                 $targetArchives = [];
@@ -162,14 +167,41 @@ class ArchiveMigration extends BaseMigration
     }
 
     /**
-     * Reads the records of a site from an archive table page by page, ordered by the primary key. Each page continues
-     * after the last record of the previous one, so a page reads only its own range of the primary key instead of every
-     * record before an offset.
+     * Reads the records of a site from a numeric archive table, the records of up to ARCHIVES_PER_PAGE archives per
+     * page, ordered by the primary key. The IDs of the site's archives are read from the index on idsite first, which
+     * includes the primary key, so only the records of the site are read, whatever its share of the table.
      *
      * @param array<string> $conditionBind values of the placeholders in $condition
      * @return \Generator<array<array<string, mixed>>>
      */
-    private function fetchArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
+    private function fetchNumericArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
+    {
+        $table = '`' . $archiveTablePrefixed . '`';
+        $idArchives = Db::fetchAll(
+            'SELECT DISTINCT idarchive FROM ' . $table . ' WHERE idsite = ?' . $condition . ' ORDER BY idarchive',
+            array_merge([$idSite], $conditionBind)
+        );
+        foreach (array_chunk(array_map('intval', array_column($idArchives, 'idarchive')), self::ARCHIVES_PER_PAGE) as $chunk) {
+            $rows = Db::fetchAll(
+                'SELECT * FROM ' . $table . ' WHERE idarchive IN (' . Common::getSqlStringFieldsArray($chunk) . ') AND idsite = ?' . $condition
+                . ' ORDER BY idarchive, `name` ASC',
+                array_merge($chunk, [$idSite], $conditionBind)
+            );
+            if (!empty($rows)) {
+                yield $rows;
+            }
+        }
+    }
+
+    /**
+     * Reads the records of a site from a blob archive table page by page, ordered by the primary key. Each page
+     * continues after the last record of the previous one, so a page reads only its own range of the primary key
+     * instead of every record before an offset. Blob tables have no index on idsite.
+     *
+     * @param array<string> $conditionBind values of the placeholders in $condition
+     * @return \Generator<array<array<string, mixed>>>
+     */
+    private function fetchBlobArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
     {
         $select = 'SELECT * FROM `' . $archiveTablePrefixed . '` FORCE INDEX (PRIMARY) WHERE idsite = ?' . $condition;
         $order = ' ORDER BY idarchive, `name` ASC LIMIT ' . self::ROWS_PER_PAGE;
@@ -197,7 +229,15 @@ class ArchiveMigration extends BaseMigration
     private function insertArchives(TargetDb $targetDb, string $archiveTable, array $archives): int
     {
         $numInserted = 0;
-        foreach (TargetDb::chunkRowsForInsert($archives) as $chunk) {
+        // a failed multi-row insert into a non-transactional table keeps some rows, so the duplicates could not be retried
+        $chunks = $targetDb->isTransactionalTable($archiveTable) ? TargetDb::chunkRowsForInsert($archives) : array_chunk($archives, 1);
+        foreach ($chunks as $chunk) {
+            if (count($chunk) === 1) {
+                if ($this->insertArchive($targetDb, $archiveTable, reset($chunk))) {
+                    $numInserted++;
+                }
+                continue;
+            }
             try {
                 $targetDb->insertMany($archiveTable, $chunk);
                 $numInserted += count($chunk);
