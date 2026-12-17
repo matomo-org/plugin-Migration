@@ -26,7 +26,28 @@ class TargetDb
 
     private $dryRun = false;
 
-    private $useTransactions = true;
+    // one transaction for the whole migration
+    public const TRANSACTION_MODE_SINGLE = 'single';
+    // one transaction per batch of copied rows
+    public const TRANSACTION_MODE_BATCH = 'batch';
+    // every statement commits on its own
+    public const TRANSACTION_MODE_NONE = 'none';
+
+    public const TRANSACTION_MODES = [self::TRANSACTION_MODE_SINGLE, self::TRANSACTION_MODE_BATCH, self::TRANSACTION_MODE_NONE];
+
+    private const MAX_ROWS_PER_INSERT = 500;
+
+    // well below the 64 MB default max_allowed_packet of MySQL 8
+    private const MAX_BYTES_PER_INSERT = 4194304;
+
+    // MySQL accepts up to 65,535 placeholders in a prepared statement
+    private const MAX_PLACEHOLDERS_PER_STATEMENT = 65535;
+
+    private const MAX_ROWS_PER_UPDATE = 1000;
+
+    private $transactionMode = self::TRANSACTION_MODE_SINGLE;
+
+    private $isBatchOpen = false;
 
     public function __construct($config)
     {
@@ -39,9 +60,15 @@ class TargetDb
         $this->db = $this->testConnection($this->config);
     }
 
-    public function disableTransactions()
+    /**
+     * @param string $mode one of self::TRANSACTION_MODES
+     */
+    public function setTransactionMode(string $mode): void
     {
-        $this->useTransactions = false;
+        if (!in_array($mode, self::TRANSACTION_MODES, true)) {
+            throw new \InvalidArgumentException(sprintf('Unknown transaction mode "%s", expected one of: %s', $mode, implode(', ', self::TRANSACTION_MODES)));
+        }
+        $this->transactionMode = $mode;
     }
 
     public function enableDryRun()
@@ -51,23 +78,71 @@ class TargetDb
 
     public function beginTransaction()
     {
-        if ($this->useTransactions) {
+        if ($this->usesOneTransaction()) {
             $this->db->beginTransaction();
         }
     }
 
     public function rollBack()
     {
-        if ($this->useTransactions) {
+        if ($this->usesOneTransaction()) {
             $this->db->rollBack();
         }
     }
 
     public function commit()
     {
-        if ($this->useTransactions) {
+        if ($this->usesOneTransaction()) {
             $this->db->commit();
         }
+    }
+
+    private function usesOneTransaction(): bool
+    {
+        return $this->transactionMode === self::TRANSACTION_MODE_SINGLE;
+    }
+
+    /**
+     * Starts a transaction for a batch of rows in the batch transaction mode. A batch keeps transactions short
+     * without committing every row on its own, which costs a round trip to storage per row.
+     */
+    public function beginBatch(): void
+    {
+        if ($this->transactionMode !== self::TRANSACTION_MODE_BATCH || $this->dryRun || $this->isBatchOpen) {
+            return;
+        }
+        $this->db->beginTransaction();
+        $this->isBatchOpen = true;
+    }
+
+    public function commitBatch(): void
+    {
+        if (!$this->isBatchOpen) {
+            return;
+        }
+        $this->isBatchOpen = false;
+        // an implicit commit may have ended the transaction already
+        if ($this->isInTransaction()) {
+            $this->db->commit();
+        }
+    }
+
+    public function rollBackBatch(): void
+    {
+        if (!$this->isBatchOpen) {
+            return;
+        }
+        $this->isBatchOpen = false;
+        if ($this->isInTransaction()) {
+            $this->db->rollBack();
+        }
+    }
+
+    private function isInTransaction(): bool
+    {
+        // the Mysqli adapter's connection can't tell, so the transaction is assumed to be open, as in Migrations
+        $connection = $this->db->getConnection();
+        return !method_exists($connection, 'inTransaction') || $connection->inTransaction();
     }
 
     public function fetchRow($sql, $bind = [], $fetchMode = null)
@@ -246,6 +321,115 @@ class TargetDb
         $id = $this->db->lastInsertId();
 
         return (int) $id;
+    }
+
+    /**
+     * Inserts rows with as few statements as possible, for tables whose new IDs aren't needed.
+     *
+     * @param array<array<string, mixed>> $rows
+     */
+    public function insertRows(string $table, array $rows): void
+    {
+        foreach (self::chunkRowsForInsert($rows) as $chunk) {
+            $this->insertMany($table, $chunk);
+        }
+    }
+
+    /**
+     * Inserts rows with one statement. The rows must have the same columns in the same order, see chunkRowsForInsert().
+     *
+     * @param array<array<string, mixed>> $rows
+     */
+    public function insertMany(string $table, array $rows): void
+    {
+        if (empty($rows) || $this->dryRun) {
+            return;
+        }
+
+        $columnNames = array_keys(reset($rows));
+        $bind = [];
+        foreach ($rows as $row) {
+            if (array_keys($row) !== $columnNames) {
+                throw new \InvalidArgumentException('All rows inserted with one statement must have the same columns');
+            }
+            foreach ($row as $value) {
+                $bind[] = $value;
+            }
+        }
+
+        $columns = implode(',', array_map([$this, 'quoteIdentifier'], $columnNames));
+        $values = implode(',', array_fill(0, count($rows), '(' . Common::getSqlStringFieldsArray($columnNames) . ')'));
+        $this->db->query(sprintf('INSERT INTO %s (%s) VALUES %s', $this->quoteTable($table), $columns, $values), $bind);
+    }
+
+    /**
+     * Splits rows into chunks that insertMany() can insert, keeping each statement within the number of rows and
+     * placeholders MySQL accepts and well below the default maximum packet size.
+     *
+     * @param array<array<string, mixed>> $rows
+     * @return array<array<array<string, mixed>>>
+     */
+    public static function chunkRowsForInsert(array $rows, int $maxRows = self::MAX_ROWS_PER_INSERT, int $maxBytes = self::MAX_BYTES_PER_INSERT): array
+    {
+        $chunks = [];
+        $chunk = [];
+        $chunkBytes = 0;
+        $chunkColumns = null;
+        foreach ($rows as $row) {
+            $columns = array_keys($row);
+            $rowBytes = 0;
+            foreach ($row as $value) {
+                $rowBytes += is_string($value) ? strlen($value) : 8;
+            }
+            $maxRowsOfColumns = max(1, min($maxRows, intdiv(self::MAX_PLACEHOLDERS_PER_STATEMENT, max(1, count($columns)))));
+            if (
+                !empty($chunk)
+                && ($columns !== $chunkColumns || count($chunk) >= $maxRowsOfColumns || $chunkBytes + $rowBytes > $maxBytes)
+            ) {
+                $chunks[] = $chunk;
+                $chunk = [];
+                $chunkBytes = 0;
+            }
+            $chunk[] = $row;
+            $chunkBytes += $rowBytes;
+            $chunkColumns = $columns;
+        }
+        if (!empty($chunk)) {
+            $chunks[] = $chunk;
+        }
+        return $chunks;
+    }
+
+    /**
+     * Sets one column of many rows with few statements.
+     *
+     * @param array<int|string, int|string|null> $valuesById row ID => new value
+     */
+    public function updateColumnById(string $table, string $idColumn, string $column, array $valuesById): void
+    {
+        if ($this->dryRun) {
+            return;
+        }
+
+        $quotedIdColumn = $this->quoteIdentifier($idColumn);
+        foreach (array_chunk($valuesById, self::MAX_ROWS_PER_UPDATE, true) as $chunk) {
+            $bind = [];
+            foreach ($chunk as $id => $value) {
+                $bind[] = $id;
+                $bind[] = $value;
+            }
+            $ids = array_keys($chunk);
+            $sql = sprintf(
+                'UPDATE %s SET %s = CASE %s%s END WHERE %s IN (%s)',
+                $this->quoteTable($table),
+                $this->quoteIdentifier($column),
+                $quotedIdColumn,
+                str_repeat(' WHEN ? THEN ?', count($chunk)),
+                $quotedIdColumn,
+                Common::getSqlStringFieldsArray($ids)
+            );
+            $this->db->query($sql, array_merge($bind, $ids));
+        }
     }
 
     public function update($table, $columns, $whereColumns)

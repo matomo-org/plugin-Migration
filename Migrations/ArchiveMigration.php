@@ -12,12 +12,13 @@ namespace Piwik\Plugins\Migration\Migrations;
 use Piwik\Common;
 use Piwik\Db;
 use Piwik\DataAccess\ArchiveTableCreator;
-use Piwik\Plugins\Migration\Db\BatchQuery;
 use Piwik\Plugins\Migration\PluginData\PluginDataMigrator;
 use Piwik\Plugins\Migration\TargetDb;
 
 class ArchiveMigration extends BaseMigration
 {
+    private const ROWS_PER_PAGE = 1000;
+
     private $idArchiveMap = array();
 
     /**
@@ -114,16 +115,17 @@ class ArchiveMigration extends BaseMigration
             $archiveTable = substr($archiveTable, strlen($sourcePrefix));
 
             $numSkippedRecords = 0;
-            $batchQuery = new BatchQuery($limit = 1000);
-            $archiveTablePrefixed = Common::prefixTable($archiveTable);
             $dateCondition = '';
-            $bind = [$request->sourceIdSite];
+            $dateBind = [];
             if ($request->hasDateRange()) {
                 $dateCondition = ' AND date1 >= ? AND date2 <= ?';
-                $bind[] = $request->startDate ?? '1991-08-06';
-                $bind[] = $request->endDate ?? '2999-12-31';
+                $dateBind[] = $request->startDate ?? '1991-08-06';
+                $dateBind[] = $request->endDate ?? '2999-12-31';
             }
-            foreach ($batchQuery->generateQuery('SELECT * FROM ' . $archiveTablePrefixed . ' WHERE idsite = ?' . $dateCondition . ' ORDER BY idarchive,`name` ASC', $bind) as $archives) {
+            foreach ($this->fetchArchivePages(Common::prefixTable($archiveTable), (int) $request->sourceIdSite, $dateCondition, $dateBind) as $archives) {
+                // a duplicate entry caught below rolls back only its own statement, not the batch
+                $targetDb->beginBatch();
+                $targetArchives = [];
                 foreach ($archives as $archive) {
                     if (!empty($archive['idarchive']) && $this->pluginDataMigrator) {
                         // the name of some plugin records contains the ID of a row of a plugin table, which may be different on the target
@@ -140,22 +142,13 @@ class ArchiveMigration extends BaseMigration
                     if (!empty($archive['idarchive'])) {
                         $archive['idarchive'] = $this->createArchiveId($targetDb, $archiveTable, $archive['idarchive']);
                         $archive['idsite']    = $request->targetIdSite;
-                        try {
-                            $targetDb->insert($archiveTable, $archive);
-                            $copiedHistory = true;
-                        } catch (\Exception $e) {
-                            if (
-                                $e->getCode() == 23000
-                                || strpos($e->getMessage(), 'Duplicate entry') !== false
-                                || strpos($e->getMessage(), ' 1062 ') !== false
-                            ) {
-                                $this->log('Duplicate entry in ' . $archiveTable . ' table for archiveID: ' . $archive['idarchive'] . ' and name: ' . $archive['name']);
-                                continue;
-                            }
-                            throw new \Exception($e->getMessage());
-                        }
+                        $targetArchives[] = $archive;
                     }
                 }
+                if ($this->insertArchives($targetDb, $archiveTable, $targetArchives) > 0) {
+                    $copiedHistory = true;
+                }
+                $targetDb->commitBatch();
             }
             if ($numSkippedRecords) {
                 $this->log(sprintf('Skipped %s archive records of plugin data that was not migrated', $numSkippedRecords));
@@ -166,6 +159,86 @@ class ArchiveMigration extends BaseMigration
             $this->includeArchivedHistoryInCreationDate($request, $targetDb);
         }
         $this->idArchiveMap = array();
+    }
+
+    /**
+     * Reads the records of a site from an archive table page by page, ordered by the primary key. Each page continues
+     * after the last record of the previous one, so a page reads only its own range of the primary key instead of every
+     * record before an offset.
+     *
+     * @param array<string> $conditionBind values of the placeholders in $condition
+     * @return \Generator<array<array<string, mixed>>>
+     */
+    private function fetchArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
+    {
+        $select = 'SELECT * FROM `' . $archiveTablePrefixed . '` FORCE INDEX (PRIMARY) WHERE idsite = ?' . $condition;
+        $order = ' ORDER BY idarchive, `name` ASC LIMIT ' . self::ROWS_PER_PAGE;
+
+        $rows = Db::fetchAll($select . $order, array_merge([$idSite], $conditionBind));
+        while (!empty($rows)) {
+            $last = end($rows);
+            yield $rows;
+
+            if (count($rows) < self::ROWS_PER_PAGE) {
+                return;
+            }
+            // `name` > ? compares in the collation of the column, which also orders and keys the records
+            $rows = Db::fetchAll(
+                $select . ' AND idarchive >= ? AND (idarchive > ? OR `name` > ?)' . $order,
+                array_merge([$idSite], $conditionBind, [(int) $last['idarchive'], (int) $last['idarchive'], $last['name']])
+            );
+        }
+    }
+
+    /**
+     * @param array<array<string, mixed>> $archives
+     * @return int the number of records inserted, without the duplicates that were skipped
+     */
+    private function insertArchives(TargetDb $targetDb, string $archiveTable, array $archives): int
+    {
+        $numInserted = 0;
+        foreach (TargetDb::chunkRowsForInsert($archives) as $chunk) {
+            try {
+                $targetDb->insertMany($archiveTable, $chunk);
+                $numInserted += count($chunk);
+            } catch (\Exception $e) {
+                if (!$this->isDuplicateEntry($e)) {
+                    throw new \Exception($e->getMessage());
+                }
+                // the failed statement inserted none of the rows, so they are inserted one by one to skip the duplicates
+                foreach ($chunk as $archive) {
+                    if ($this->insertArchive($targetDb, $archiveTable, $archive)) {
+                        $numInserted++;
+                    }
+                }
+            }
+        }
+        return $numInserted;
+    }
+
+    /**
+     * @param array<string, mixed> $archive
+     * @return bool false if the record is a duplicate, which is skipped
+     */
+    private function insertArchive(TargetDb $targetDb, string $archiveTable, array $archive): bool
+    {
+        try {
+            $targetDb->insert($archiveTable, $archive);
+            return true;
+        } catch (\Exception $e) {
+            if ($this->isDuplicateEntry($e)) {
+                $this->log('Duplicate entry in ' . $archiveTable . ' table for archiveID: ' . $archive['idarchive'] . ' and name: ' . $archive['name']);
+                return false;
+            }
+            throw new \Exception($e->getMessage());
+        }
+    }
+
+    private function isDuplicateEntry(\Exception $e): bool
+    {
+        return $e->getCode() == 23000
+            || strpos($e->getMessage(), 'Duplicate entry') !== false
+            || strpos($e->getMessage(), ' 1062 ') !== false;
     }
 
     private function includeArchivedHistoryInCreationDate(Request $request, TargetDb $targetDb): void

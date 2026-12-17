@@ -45,6 +45,7 @@ class Migrations
                 $this->log('Processed ' . $migration->getName());
             }
         } catch (\Throwable $e) {
+            $targetDb->rollBackBatch();
             /**
              * Since php8, PDO::inTransaction() now reports the actual transaction state of the connection, rather than
              * an approximation maintained by PDO. If a query that is subject to "implicit commit" is executed,

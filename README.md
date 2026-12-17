@@ -46,7 +46,7 @@ Optional parameters are:
  --skip-archives                                    Skip migration of archives (Report data)
  --dry-run                                          Enable debug mode where it does not insert anything.
  --skip-plugin-data=FormAnalytics,Funnels          Skip the data of the listed plugins, or "all" for every plugin and custom alerts
- --disable-db-transactions                          Disable the usage of MySQL database transactions
+ --transaction-mode=single                          How copied rows are committed: single, batch or none (default: "single")
 ```
 
 Both Matomo instances may be on different servers with proper firewall rules that restrict database access on target instance.
@@ -71,14 +71,24 @@ Please note that the migration can take a while depending on the amount of data 
 No data from the original Matomo instance will be deleted, only new data will be added to the new Matomo instance.
 
 Archive tables and their ID sequences are prepared before site data is copied, so creating a missing archive month
-does not commit an in-progress migration. With database transactions enabled and transactional destination tables,
+does not commit an in-progress migration. With the `single` transaction mode and transactional destination tables,
 copying errors roll back the copied data. Empty archive tables and reserved sequence values from preparation can
 remain after a failure. A dry run does not create these tables or change their sequences.
 
 After a rolled-back failure, correct its cause and run the command again. Without `--target-idsite`, each successful
-run creates a new website. The command does not resume or deduplicate a partially committed migration. If transactions
-were disabled, restore the destination backup before retrying an import into an existing site, or remove the
-incomplete newly created destination website.
+run creates a new website. The command does not resume or deduplicate a partially committed migration. With the `batch`
+or `none` transaction mode, restore the destination backup before retrying an import into an existing site, or remove
+the incomplete newly created destination website.
+
+`--transaction-mode` sets how the copied rows are committed:
+
+- `single` (default): the whole migration runs in one transaction, and a failure rolls back everything copied.
+- `batch`: the raw data, archives and plugin raw data are committed in batches of up to 10,000 visits or 1,000 rows.
+  Use it for a website with millions of visits, whose single transaction could run for hours and slow other
+  databases on the same MySQL server, as it holds back the cleanup of old row versions. A failure rolls back only the
+  current batch.
+- `none`: every row is committed on its own. This is much slower on servers with a high commit latency, such as
+  Amazon Aurora.
 
 ### Migrating into an existing website
 
@@ -135,7 +145,7 @@ will remain available until rebuilding completes. Then repeat the invalidation c
 historical totals when the underlying raw data is missing.
 
 If reports cannot be copied, `--skip-logs` fails because rebuilding requires raw data. Core checks run before copying.
-Premium configuration conflicts discovered during ID translation roll back the import when transactions are enabled.
+Premium configuration conflicts discovered during ID translation roll back the import with the `single` transaction mode.
 Use both `--skip-logs --skip-archives` only when intentionally copying configuration and alert history without visits
 or reports.
 
@@ -174,7 +184,7 @@ website; definitions needed only by historical snapshots are copied without assi
 Alerts are migrated after premium plugin configuration. Report references, custom-metric IDs and goal and custom-dimension metric references in each definition
 and historical snapshot are translated independently, preserving the report used when the alert fired. If a known
 reference cannot be translated because its data is missing or its plugin is excluded, the migration stops with an
-explanation. With database transactions enabled, changes are rolled back. A dry run also reports unresolved references.
+explanation. With the `single` transaction mode, changes are rolled back. A dry run also reports unresolved references.
 Alert owners and notification settings are retained; ensure the owners exist and have access to the destination
 website and configure its notification integrations.
 

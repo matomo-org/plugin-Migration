@@ -46,7 +46,12 @@ class Migrate extends ConsoleCommand
         $this->addNoValueOption('skip-archives', null, 'Skip migration of archives');
         $this->addRequiredValueOption('skip-plugin-data', null, 'Comma separated list of plugins whose data should not be migrated, eg "HeatmapSessionRecording,Funnels", or "all" for every plugin this option accepts and for custom alerts');
         $this->addNoValueOption('dry-run', null, 'Enable debug mode where it does not insert anything.');
-        $this->addNoValueOption('disable-db-transactions', null, 'Disable the usage of MySQL database transactions');
+        $this->addRequiredValueOption(
+            'transaction-mode',
+            null,
+            'How copied rows are committed: "single" uses one MySQL transaction for the whole migration, "batch" commits in batches (for large websites), "none" uses no transactions',
+            TargetDb::TRANSACTION_MODE_SINGLE
+        );
     }
 
     protected function doExecute(): int
@@ -55,14 +60,16 @@ class Migrate extends ConsoleCommand
         $output = $this->getOutput();
         $this->checkRequiredOptions();
         $idSite = (int) $input->getOption('source-idsite');
+        $transactionMode = (string) $input->getOption('transaction-mode');
+        if (!in_array($transactionMode, TargetDb::TRANSACTION_MODES, true)) {
+            throw new \Exception(sprintf('Invalid --transaction-mode "%s", expected one of: %s', $transactionMode, implode(', ', TargetDb::TRANSACTION_MODES)));
+        }
 
         $this->checkSiteExists($idSite);
         $targetDb = $this->makeTargetDb();
         $this->checkSourceAndTargetAreDifferent($targetDb);
 
-        if ($input->getOption('disable-db-transactions')) {
-            $targetDb->disableTransactions();
-        }
+        $targetDb->setTransactionMode($transactionMode);
 
         if ($input->getOption('dry-run')) {
             $output->writeln('Dry run is enabled. No entries will be written on the target DB.');
