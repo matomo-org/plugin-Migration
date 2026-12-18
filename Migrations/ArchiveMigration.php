@@ -176,7 +176,7 @@ class ArchiveMigration extends BaseMigration
      */
     private function fetchNumericArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
     {
-        $table = '`' . $archiveTablePrefixed . '`';
+        $table = Db::get()->quoteIdentifier([$archiveTablePrefixed]);
         $idArchives = Db::fetchAll(
             'SELECT DISTINCT idarchive FROM ' . $table . ' WHERE idsite = ?' . $condition . ' ORDER BY idarchive',
             array_merge([$idSite], $conditionBind)
@@ -203,7 +203,7 @@ class ArchiveMigration extends BaseMigration
      */
     private function fetchBlobArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
     {
-        $select = 'SELECT * FROM `' . $archiveTablePrefixed . '` FORCE INDEX (PRIMARY) WHERE idsite = ?' . $condition;
+        $select = 'SELECT * FROM ' . Db::get()->quoteIdentifier([$archiveTablePrefixed]) . ' FORCE INDEX (PRIMARY) WHERE idsite = ?' . $condition;
         $order = ' ORDER BY idarchive, `name` ASC LIMIT ' . self::ROWS_PER_PAGE;
 
         $rows = Db::fetchAll($select . $order, array_merge([$idSite], $conditionBind));
