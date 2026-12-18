@@ -166,6 +166,13 @@ class ArchiveMigration extends BaseMigration
         $this->idArchiveMap = array();
     }
 
+    private function quoteSourceTable(string $tablePrefixed): string
+    {
+        /** @var \Zend_Db_Adapter_Abstract $sourceDb Migration uses the regular DB adapter, outside the tracker. */
+        $sourceDb = Db::get();
+        return $sourceDb->quoteIdentifier([$tablePrefixed]);
+    }
+
     /**
      * Reads the records of a site from a numeric archive table, the records of up to ARCHIVES_PER_PAGE archives per
      * page, ordered by the primary key. The IDs of the site's archives are read from the index on idsite first, which
@@ -176,7 +183,7 @@ class ArchiveMigration extends BaseMigration
      */
     private function fetchNumericArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
     {
-        $table = Db::get()->quoteIdentifier([$archiveTablePrefixed]);
+        $table = $this->quoteSourceTable($archiveTablePrefixed);
         $idArchives = Db::fetchAll(
             'SELECT DISTINCT idarchive FROM ' . $table . ' WHERE idsite = ?' . $condition . ' ORDER BY idarchive',
             array_merge([$idSite], $conditionBind)
@@ -203,7 +210,7 @@ class ArchiveMigration extends BaseMigration
      */
     private function fetchBlobArchivePages(string $archiveTablePrefixed, int $idSite, string $condition, array $conditionBind): \Generator
     {
-        $select = 'SELECT * FROM ' . Db::get()->quoteIdentifier([$archiveTablePrefixed]) . ' FORCE INDEX (PRIMARY) WHERE idsite = ?' . $condition;
+        $select = 'SELECT * FROM ' . $this->quoteSourceTable($archiveTablePrefixed) . ' FORCE INDEX (PRIMARY) WHERE idsite = ?' . $condition;
         $order = ' ORDER BY idarchive, `name` ASC LIMIT ' . self::ROWS_PER_PAGE;
 
         $rows = Db::fetchAll($select . $order, array_merge([$idSite], $conditionBind));
