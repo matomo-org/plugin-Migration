@@ -84,4 +84,46 @@ class LogActionMigrationTest extends IntegrationTestCase
         $targetId3 = $this->migration->migrateAction($id3, $this->targetDb);
         $this->assertEquals(3, $targetId3);
     }
+
+    public function test_migrateAction_matchesTheNameAndNotOnlyTheHash(): void
+    {
+        // the CRC32 hashes of these names are the same
+        $this->assertSame(crc32('plumless'), crc32('buckeroo'));
+        $targetPlumless = $this->targetDb->insert('log_action', ['name' => 'plumless', 'hash' => crc32('plumless'), 'type' => 1]);
+
+        $model = new Model();
+        $sourceBuckeroo = $model->createNewIdAction('buckeroo', 1, 1);
+        $sourcePlumless = $model->createNewIdAction('plumless', 1, 1);
+
+        $targetBuckeroo = $this->migration->migrateAction($sourceBuckeroo, $this->targetDb);
+        $this->assertNotEquals($targetPlumless, $targetBuckeroo);
+        $this->assertEquals('buckeroo', $this->targetDb->fetchOne('SELECT name FROM ' . $this->targetDb->quoteTable('log_action') . ' WHERE idaction = ?', [$targetBuckeroo]));
+        $this->assertEquals($targetPlumless, $this->migration->migrateAction($sourcePlumless, $this->targetDb));
+    }
+
+    public function test_migrateActions_copiesEachMissingActionOnce(): void
+    {
+        $model = new Model();
+        $existing = $this->targetDb->insert('log_action', ['name' => 'existing', 'hash' => crc32('existing'), 'type' => 1]);
+        $sourceExisting = $model->createNewIdAction('existing', 1, 1);
+        $sourceNew = $model->createNewIdAction('new', 1, 1);
+        $sourceNewOtherType = $model->createNewIdAction('new', 2, 1);
+        // the source can have the same action twice
+        \Piwik\Db::query('INSERT INTO ' . \Piwik\Common::prefixTable('log_action') . ' (name, hash, type) VALUES (?, ?, ?)', ['new', crc32('new'), 1]);
+        $sourceNewAgain = (int) \Piwik\Db::get()->lastInsertId();
+        $sourceMissing = 999999;
+
+        $this->migration->migrateActions([$sourceExisting, $sourceNew, $sourceNewOtherType, $sourceNewAgain, $sourceMissing, 0, null], $this->targetDb);
+
+        $this->assertEquals($existing, $this->migration->migrateAction($sourceExisting, $this->targetDb));
+        $targetNew = $this->migration->migrateAction($sourceNew, $this->targetDb);
+        $this->assertEquals($targetNew, $this->migration->migrateAction($sourceNewAgain, $this->targetDb));
+        $this->assertNotEquals($targetNew, $this->migration->migrateAction($sourceNewOtherType, $this->targetDb));
+        $this->assertNull($this->migration->migrateAction($sourceMissing, $this->targetDb));
+        $this->assertSame(0, $this->migration->migrateAction(0, $this->targetDb));
+        $this->assertEquals(
+            [['name' => 'existing', 'type' => 1], ['name' => 'new', 'type' => 1], ['name' => 'new', 'type' => 2]],
+            $this->targetDb->fetchAll('SELECT name, type FROM ' . $this->targetDb->quoteTable('log_action') . ' ORDER BY idaction')
+        );
+    }
 }

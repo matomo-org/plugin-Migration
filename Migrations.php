@@ -45,14 +45,20 @@ class Migrations
                 $this->log('Processed ' . $migration->getName());
             }
         } catch (\Throwable $e) {
-            /**
-             * Since php8, PDO::inTransaction() now reports the actual transaction state of the connection, rather than
-             * an approximation maintained by PDO. If a query that is subject to "implicit commit" is executed,
-             * PDO::inTransaction() will subsequently return false, as a transaction is no longer active
-             */
-            //inTransaction check fixes warning raised due to implicit commit change
-            if ($this->isInTransaction($targetDb)) {
-                $targetDb->rollBack();
+            // the rollback can fail too, eg when the connection was lost, which must not hide the original error
+            try {
+                $targetDb->rollBackBatch();
+                /**
+                 * Since php8, PDO::inTransaction() now reports the actual transaction state of the connection, rather than
+                 * an approximation maintained by PDO. If a query that is subject to "implicit commit" is executed,
+                 * PDO::inTransaction() will subsequently return false, as a transaction is no longer active
+                 */
+                //inTransaction check fixes warning raised due to implicit commit change
+                if ($this->isInTransaction($targetDb)) {
+                    $targetDb->rollBack();
+                }
+            } catch (\Throwable $rollBackError) {
+                $this->log('Rolling back failed: ' . $rollBackError->getMessage());
             }
             if ($this->dryRun) {
                 $this->log($e->getTraceAsString());

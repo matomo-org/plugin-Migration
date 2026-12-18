@@ -168,7 +168,7 @@ class MigrateExistingSiteTest extends ConsoleCommandTestCase
         $siteBefore = $targetDb->getDb()->fetchRow('SELECT * FROM ' . $targetDb->prefixTable('site') . ' WHERE idsite = ?', [$idSite]);
 
         // without transaction, nothing would be rolled back
-        $result = $this->runCommand(['--target-idsite' => $idSite, '--disable-db-transactions' => true]);
+        $result = $this->runCommand(['--target-idsite' => $idSite, '--transaction-mode' => 'none']);
         $this->assertEquals(1, $result);
         $this->assertStringContainsString(
             preg_replace('/\s+/', '', 'The existing target site uses all custom dimensions of scope action that the target Matomo has, so the custom dimension "MyName2" of the source site cannot be added. '
