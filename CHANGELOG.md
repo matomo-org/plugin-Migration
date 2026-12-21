@@ -1,6 +1,6 @@
 ## Changelog
 
-### 6.2.0
+### 6.2.0 - 2026-12-21
 - Add `--target-idsite` to import into an existing destination website, preserving its configuration and remapping conflicting goal and custom-dimension IDs in copied data. When these IDs change, source archives are skipped and reports must be rebuilt from retained raw data. Copying archives into a compatible empty destination requires pausing tracking and archiving and passing `--target-site-is-offline`.
 - Add inclusive `--start-date` and `--end-date` limits, with guidance for rebuilding reports from retained raw data.
 
