@@ -313,6 +313,72 @@ Processed ArchiveMigration at 2019-01-10 02:48:01
         }
     }
 
+    /**
+     * @dataProvider getTransactionModes
+     */
+    public function test_runMigration_copiesTheSameDataInEachTransactionMode(array $options, bool $isDeprecated)
+    {
+        $targetDb = self::$fixture->targetDb;
+
+        $result = $this->runCommand($options);
+        $output = $this->applicationTester->getDisplay();
+        $this->assertEquals('0', $result, $output);
+        $deprecation = '--disable-db-transactions is deprecated, use --transaction-mode=none instead.';
+        if ($isDeprecated) {
+            $this->assertStringContainsString($deprecation, $output);
+        } else {
+            $this->assertStringNotContainsString($deprecation, $output);
+        }
+
+        $idSite = (int) $targetDb->fetchOne('SELECT MAX(idsite) FROM ' . $targetDb->quoteTable('site'));
+        $this->assertGreaterThan(1, $idSite);
+        // archives are only copied by the first run of this class, see ArchiveMigrationTest for the batch mode
+        $tables = ['log_visit', 'log_link_visit_action', 'log_conversion', 'log_conversion_item'];
+        if (version_compare(Version::VERSION, '6.0.0-b6', '>=')) {
+            $tables[] = 'log_page_view_time';
+        }
+        foreach ($tables as $table) {
+            $count = 'SELECT COUNT(*) FROM ' . $targetDb->quoteTable($table) . ' WHERE idsite = ?';
+            // site 1 was copied by the first test in the default single mode
+            $this->assertEquals($targetDb->fetchOne($count, [1]), $targetDb->fetchOne($count, [$idSite]), $table);
+        }
+        $this->assertFalse($targetDb->getDb()->getConnection()->inTransaction());
+    }
+
+    public static function getTransactionModes(): array
+    {
+        return [
+            'batch' => [['--transaction-mode' => 'batch'], false],
+            'none' => [['--transaction-mode' => 'none'], false],
+            'deprecated alias of none' => [['--disable-db-transactions' => true], true],
+            'deprecated alias with none' => [['--disable-db-transactions' => true, '--transaction-mode' => 'none'], true],
+        ];
+    }
+
+    public function test_runMigration_rejectsTheDeprecatedFlagWithAnotherTransactionMode()
+    {
+        $targetDb = self::$fixture->targetDb;
+        $numSites = $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('site'));
+
+        $result = $this->runCommand(['--disable-db-transactions' => true, '--transaction-mode' => 'single']);
+
+        $this->assertNotEquals('0', $result);
+        $this->assertStringContainsString('--disable-db-transactions cannot be combined with --transaction-mode=single', $this->applicationTester->getDisplay());
+        $this->assertEquals($numSites, $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('site')));
+    }
+
+    public function test_runMigration_rejectsAnUnknownTransactionMode()
+    {
+        $targetDb = self::$fixture->targetDb;
+        $numSites = $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('site'));
+
+        $result = $this->runCommand(['--transaction-mode' => 'batches']);
+
+        $this->assertNotEquals('0', $result);
+        $this->assertStringContainsString('Invalid --transaction-mode "batches", expected one of: single, batch, none', $this->applicationTester->getDisplay());
+        $this->assertEquals($numSites, $targetDb->fetchOne('SELECT COUNT(*) FROM ' . $targetDb->quoteTable('site')));
+    }
+
     public function test_runMigration_failsWhenNotSameStructure()
     {
         $logVisitTable = self::$fixture->targetDb->prefixTable('log_visit');
@@ -361,10 +427,10 @@ The following columns are missing in the target DB table "targetdb_log_action": 
         return $apiToTest;
     }
 
-    private function runCommand()
+    private function runCommand(array $options = [])
     {
         $config = Db::getDatabaseConfig();
-        $result = $this->applicationTester->run([
+        $result = $this->applicationTester->run($options + [
             'command' => 'migration:measurable',
             '--source-idsite' => 1,
             '--target-db-host' => $config['host'],

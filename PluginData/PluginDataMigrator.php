@@ -1028,10 +1028,12 @@ class PluginDataMigrator
                 // the IDs of these rows aren't referenced, so they are forgotten after each batch
                 $maps = new IdMaps($request->idMaps);
                 $resolver = new IdResolver($maps, $this, $logActionMigration, $targetDb);
+                $targetDb->beginBatch();
                 foreach ($rows as $row) {
                     $tableCounts[$this->copyRow($tableDefinition, $row, $columns, $maps, $resolver, $targetDb)]++;
                     $lastId = (int) $this->toId($row[$idColumn]);
                 }
+                $targetDb->commitBatch();
             } while (count($rows) === self::ROWS_PER_QUERY);
             $counts[$table] = $tableCounts;
         }
@@ -1088,10 +1090,12 @@ class PluginDataMigrator
                 $sql .= ($pageColumnList !== '' ? ' ORDER BY ' . $pageColumnList : '') . ' LIMIT ' . self::KEY_ROWS_PER_QUERY;
                 $rows = $this->fetchRows($sql, $bind);
                 $resolver = new IdResolver(new IdMaps($request->idMaps), $this, $logActionMigration, $targetDb);
+                $targetDb->beginBatch();
                 foreach ($rows as $row) {
                     $counts[$this->copyRowOfSiteKey($tableDefinition, $row, $columns, $primaryKey, $resolver, $targetDb)]++;
                     $lastRow = $row;
                 }
+                $targetDb->commitBatch();
             } while ($pageColumnList !== '' && count($rows) === self::KEY_ROWS_PER_QUERY);
         }
         return $counts;
